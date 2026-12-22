@@ -1,0 +1,62 @@
+create table if not exists settings(key text primary key, value jsonb not null);
+create table if not exists teams(id text primary key, name text not null, color text not null, ink text not null default '#ffffff', active boolean not null default true, pos int not null default 0);
+create table if not exists roles(id text primary key, name text not null, rank int not null, all_teams boolean not null default false, caps jsonb not null default '[]');
+create table if not exists users(
+  id serial primary key, name text not null, email text not null, role text not null references roles(id), team text references teams(id),
+  title text not null default '', pass text, active boolean not null default true, term text not null default '', bio text not null default '',
+  link text not null default '', publish boolean not null default false, created_at timestamptz not null default now());
+create unique index if not exists users_email on users(lower(email));
+create table if not exists sessions(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
+create table if not exists invites(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
+
+create table if not exists events(
+  id serial primary key, slug text not null unique, title text not null, summary text not null default '', about text not null default '', pitch text not null default '',
+  status text not null default 'draft' check(status in('draft','proposed','approved','open','live','done','cancelled')),
+  team text references teams(id), lead_id int references users(id), created_by int references users(id),
+  starts_at timestamptz, ends_at timestamptz, place text not null default '', capacity int not null default 0 check(capacity>=0),
+  team_min int not null default 1 check(team_min>=1), team_max int not null default 1, opens_at timestamptz, closes_at timestamptz,
+  questions jsonb not null default '[]', learned text not null default '', created_at timestamptz not null default now(), check(team_max>=team_min));
+create table if not exists event_crew(event_id int not null references events(id) on delete cascade, user_id int not null references users(id) on delete cascade, job text not null default '', primary key(event_id,user_id));
+-- one entry is one registration: a single person, or a whole team that gets in or waits together
+create table if not exists entries(
+  id serial primary key, event_id int not null references events(id), team_name text not null default '', status text not null check(status in('confirmed','waitlisted','cancelled')),
+  size int not null check(size>0), answers jsonb not null default '{}', idem text not null, created_at timestamptz not null default now(), unique(event_id,idem));
+create table if not exists attendees(
+  id serial primary key, entry_id int not null references entries(id), event_id int not null references events(id), name text not null, email text not null,
+  code text not null unique, active boolean not null default true, checked_in_at timestamptz, checked_in_by int references users(id));
+create unique index if not exists one_seat_each on attendees(event_id,lower(email)) where active;
+create table if not exists desk(id serial primary key, event_id int not null references events(id), kind text not null check(kind in('help','incident')), body text not null, place text not null default '', status text not null default 'open' check(status in('open','closed')), created_by int references users(id), created_at timestamptz not null default now(), closed_at timestamptz);
+create table if not exists feedback(attendee_id int primary key references attendees(id), event_id int not null references events(id), rating int not null check(rating between 1 and 5), good text not null default '', better text not null default '', created_at timestamptz not null default now());
+create table if not exists certificates(code text primary key, attendee_id int not null unique references attendees(id), event_id int not null references events(id), name text not null, issued_by int references users(id), issued_at timestamptz not null default now(), revoked boolean not null default false);
+
+create table if not exists meetings(id serial primary key, title text not null, starts_at timestamptz not null, place text not null default '', team text references teams(id), agenda text not null default '', minutes text not null default '', present jsonb not null default '[]', created_by int references users(id), created_at timestamptz not null default now());
+create table if not exists tasks(
+  id serial primary key, title text not null, notes text not null default '', status text not null default 'todo' check(status in('todo','doing','review','done')),
+  priority text not null default 'normal' check(priority in('low','normal','high')), team text references teams(id), assignee int references users(id), due text,
+  checks jsonb not null default '[]', event_id int references events(id), meeting_id int references meetings(id) on delete set null, created_by int references users(id), created_at timestamptz not null default now(), done_at timestamptz);
+create table if not exists comments(id serial primary key, kind text not null, ref int not null, user_id int not null references users(id), body text not null, created_at timestamptz not null default now());
+create table if not exists posts(id serial primary key, title text not null, body text not null default '', team text references teams(id), pinned boolean not null default false, created_by int references users(id), created_at timestamptz not null default now());
+
+create table if not exists applicants(
+  id serial primary key, name text not null, email text not null, year text not null default '', course text not null default '', first_team text not null references teams(id), second_team text references teams(id),
+  answers jsonb not null default '{}', stage text not null default 'new' check(stage in('new','shortlisted','interview','proposed','selected','rejected','withdrawn')),
+  interview_at timestamptz, interview_place text not null default '', interviewer int references users(id), offer_team text references teams(id), offer_title text not null default '', proposed_by int references users(id), created_at timestamptz not null default now());
+create unique index if not exists one_application on applicants(lower(email)) where stage not in('rejected','withdrawn');
+create table if not exists reviews(applicant_id int not null references applicants(id) on delete cascade, user_id int not null references users(id), scores jsonb not null default '{}', note text not null default '', updated_at timestamptz not null default now(), primary key(applicant_id,user_id));
+
+create table if not exists money(
+  id serial primary key, kind text not null check(kind in('budget','expense')), title text not null, amount int not null check(amount>0), note text not null default '', receipt text not null default '',
+  team text references teams(id), event_id int references events(id), status text not null default 'pending' check(status in('pending','approved','rejected','paid')),
+  created_by int references users(id), decided_by int references users(id), decision text not null default '', created_at timestamptz not null default now());
+create table if not exists sponsors(id serial primary key, name text not null, contact text not null default '', stage text not null default 'idea' check(stage in('idea','contacted','talking','agreed','received','declined')), amount int not null default 0 check(amount>=0), next_step text not null default '', note text not null default '', owner int references users(id), created_by int references users(id), created_at timestamptz not null default now());
+create table if not exists library(id serial primary key, title text not null, url text not null, kind text not null default 'Guide', team text references teams(id), note text not null default '', created_by int references users(id), created_at timestamptz not null default now());
+create table if not exists handover(id serial primary key, title text not null, term text not null, team text references teams(id), does text not null default '', lives text not null default '', unfinished text not null default '', created_by int references users(id), created_at timestamptz not null default now());
+create table if not exists outbox(id serial primary key, name text not null, email text not null, subject text not null, body text not null, kind text not null, status text not null default 'waiting' check(status in('waiting','sent')), created_at timestamptz not null default now(), sent_at timestamptz);
+create table if not exists history(id serial primary key, user_id int references users(id), action text not null, kind text not null, ref int, created_at timestamptz not null default now());
+create index if not exists hist on history(id desc);
+create index if not exists ent on entries(event_id,status,id);
+create table if not exists limits(key text primary key, n int not null, until timestamptz not null);
+create index if not exists sess_user on sessions(user_id);
+create index if not exists att_entry on attendees(entry_id);
+create index if not exists att_event on attendees(event_id);
+create index if not exists task_who on tasks(assignee) where status<>'done';

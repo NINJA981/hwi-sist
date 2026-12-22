@@ -1,0 +1,117 @@
+import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+export type Row = Record<string, any>
+
+// ---------- address bar
+const subs = new Set<() => void>()
+addEventListener('popstate', () => subs.forEach(f => f()))
+export const go = (to: string, replace = false) => { history[replace ? 'replaceState' : 'pushState'](null, '', to); subs.forEach(f => f()); if (!replace && !to.includes('?')) scrollTo(0, 0) }
+export const usePath = () => new URL(useSyncExternalStore(f => (subs.add(f), () => { subs.delete(f) }), () => location.href))
+export const A = (p: ComponentProps<"a"> & { href: string }) => <a {...p} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); p.onClick?.(e); go(p.href) }} />
+export const useOpen = (key: string): [number | null, (id: number | null) => void] => { const u = usePath(), v = Number(u.searchParams.get(key)); return [v || null, id => go(u.pathname + (id ? `?${key}=${id}` : ''), true)] }
+
+// ---------- server
+let version = 0; const vs = new Set<() => void>()
+export const refresh = () => { version++; vs.forEach(f => f()) }
+export async function api<T = any>(path: string, method = 'GET', body?: unknown, extra: Record<string, string> = {}): Promise<T> {
+  let r: Response
+  try { r = await fetch('/api' + path, { method, headers: { 'x-hwi': '1', ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
+  const d = await r.json().catch(() => null)
+  if (r.status == 401 && !path.startsWith('/public')) { dispatchEvent(new Event('signed-out')) }
+  if (!r.ok) throw new Error(d?.error ?? 'Something broke. Try again.')
+  return d
+}
+export function useApi<T = any>(path: string | null, every = 0) {
+  const v = useSyncExternalStore(f => (vs.add(f), () => { vs.delete(f) }), () => version)
+  const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path })
+  useEffect(() => {
+    if (!path) return; let on = true
+    const load = () => api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message }))
+    load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
+    return () => { on = false; clearInterval(t) }
+  }, [path, v, every])
+  return s.path == path ? s : { path } as typeof s
+}
+let say: (m: { text: string; bad?: boolean }) => void = () => {}
+export const toast = (text: string, bad = false) => say({ text, bad })
+export async function act(path: string, method: string, body?: unknown, done?: string) {
+  try { const r = await api(path, method, body); refresh(); if (done) toast(done); return r ?? true } catch (e: any) { toast(e.message, true); return null }
+}
+export function Toasts() {
+  const [m, set] = useState<{ text: string; bad?: boolean } | null>(null)
+  useEffect(() => { say = set }, [])
+  useEffect(() => { if (m) { const t = setTimeout(() => set(null), m.bad ? 7000 : 3000); return () => clearTimeout(t) } }, [m])
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { const e = ref.current; if (!e) return; if (m) { try { e.hidePopover() } catch {} e.showPopover() } else try { e.hidePopover() } catch {} }, [m])
+  return <div ref={ref} popover="manual" className={'toast' + (m?.bad ? ' bad' : '')} role={m?.bad ? 'alert' : 'status'}>{m?.text}</div>
+}
+
+// ---------- who's here
+export type Club = { me: Row; demo: boolean; term: string; caps: Record<string, string>; teams: Row[]; roles: Row[]; people: Row[]; events: Row[] }
+export const ClubCtx = createContext<Club>(null as any)
+export const useClub = () => { const c = useContext(ClubCtx); return { ...c, top: c.me.rank <= 1, can: (k: string) => c.me.caps.includes(k) as boolean, team: (id?: string | null) => c.teams.find(t => t.id == id), person: (id?: number | null) => c.people.find(p => p.id == id) } }
+
+// ---------- small parts
+export const Ring = ({ v, size = 26, label }: { v: number; size?: number; label?: string }) => <svg className="ring" width={size} height={size} viewBox="0 0 32 32" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}><circle cx="16" cy="16" r="12.5" className="bg" /><circle cx="16" cy="16" r="12.5" pathLength="100" strokeDasharray={`${Math.min(1, v) * 100} 101`} className="fg" style={v <= 0 ? { opacity: 0 } : undefined} />{v >= 1 && <circle cx="16" cy="16" r="5" className="dot" />}</svg>
+export const TeamTag = ({ id }: { id?: string | null }) => { const t = useClub().team(id); return t ? <span className="team"><i style={{ background: t.color }} />{t.name}</span> : <span className="team">Whole club</span> }
+export const Load = ({ q, children }: { q: { data?: any; error?: string }; children: (d: any) => ReactNode }) => q.data !== undefined ? <>{children(q.data)}</> : q.error ? <p className="empty" role="alert">{q.error}</p> : <p className="empty" aria-busy="true">Loading…</p>
+export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
+export const Head = ({ title, children }: { title: string; children?: ReactNode }) => { useEffect(() => { document.title = `${title} · HWI SIST` }, [title]); return <header className="head"><h1>{title}</h1>{children && <div className="acts">{children}</div>}</header> }
+export function Busy({ run, children, className = 'btn', ...p }: { run: () => any; children: ReactNode; className?: string; disabled?: boolean; title?: string }) { const [b, set] = useState(false); return <button type="button" {...p} className={className} disabled={b || p.disabled} onClick={async () => { set(true); try { await run() } finally { set(false) } }}>{children}</button> }
+/** Asks again in place, so nothing is removed with one tap and no browser pop-up is needed. */
+export function Sure({ ask, children, run, className = 'btn line' }: { ask: string; children: ReactNode; run: () => any; className?: string }) {
+  const [on, set] = useState(false)
+  return on ? <span className="sure"><b>{ask}</b><Busy run={async () => { await run(); set(false) }} className="btn red">Yes</Busy><button type="button" className="btn line" autoFocus onClick={() => set(false)}>No</button></span> : <button type="button" className={className} onClick={() => set(true)}>{children}</button>
+}
+export function Panel({ title, close, children, wide }: { title: string; close: () => void; children: ReactNode; wide?: boolean }) {
+  const r = useRef<HTMLDialogElement>(null), id = useId()
+  useEffect(() => { const d = r.current!; if (!d.open) d.showModal(); return () => d.close() }, [])
+  return <dialog ref={r} className={'panel' + (wide ? ' wide' : '')} aria-labelledby={id} onCancel={e => { e.preventDefault(); close() }} onMouseDown={e => { if (e.target == r.current) close() }}><div className="pin"><header><h2 id={id}>{title}</h2><button type="button" className="x" onClick={close} aria-label="Close">×</button></header>{children}</div></dialog>
+}
+export const Copy = ({ text, children }: { text: string; children: ReactNode }) => <button type="button" className="btn line" onClick={() => navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('Couldn’t copy. Select the text instead.', true))}>{children}</button>
+
+// ---------- forms
+export type Field = { k: string; label: string; type?: 'text' | 'long' | 'email' | 'url' | 'password' | 'date' | 'datetime' | 'num' | 'select' | 'check'; opts?: [any, string][]; hint?: string; req?: boolean; half?: boolean; auto?: string; min?: number }
+export const local = (v?: string | null) => { if (!v) return ''; const d = new Date(v); return new Date(+d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16) }
+const show = (f: Field, v: any) => f.type == 'datetime' ? local(v) : f.type == 'check' ? !!v : v ?? ''
+const read = (f: Field, v: any) => f.type == 'datetime' ? v ? new Date(v).toISOString() : null : f.type == 'date' ? v || null : f.type == 'num' ? v === '' ? null : Number(v) : f.type == 'select' ? v === '' ? null : typeof f.opts?.find(o => o[0] != null)?.[0] == 'number' ? Number(v) : v : v
+export function Input({ f, v, set }: { f: Field; v: any; set: (v: any) => void }) {
+  const id = useId(), p = { id, value: v, required: f.req, 'aria-describedby': f.hint ? id + 'h' : undefined, onChange: (e: any) => set(e.target.value) }
+  if (f.type == 'check') return <label className="check"><input type="checkbox" checked={!!v} onChange={e => set(e.target.checked)} /><span>{f.label}{f.hint && <small>{f.hint}</small>}</span></label>
+  return <div className={'field' + (f.half ? ' half' : '')}><label htmlFor={id}>{f.label}{!f.req && f.type != 'select' && <small> optional</small>}</label>
+    {f.type == 'long' ? <textarea {...p} rows={4} /> : f.type == 'select' ? <select {...p}>{!f.opts!.some(o => o[0] == null) && !v && <option value="" disabled>Choose…</option>}{f.opts!.map(o => <option key={String(o[0])} value={o[0] ?? ''}>{o[1]}</option>)}</select>
+      : <input {...p} type={f.type == 'datetime' ? 'datetime-local' : f.type == 'num' ? 'number' : f.type ?? 'text'} min={f.min} autoComplete={f.auto ?? 'off'} minLength={f.type == 'password' && f.auto == 'new-password' ? 10 : undefined} />}
+    {f.hint && <small id={id + 'h'} className="hint">{f.hint}</small>}</div>
+}
+export function Form({ fields, init = {}, save, go: label = 'Save', before, children }: { fields: Field[]; init?: Row; save: (v: any) => any; go?: string; before?: ReactNode; children?: ReactNode }) {
+  const [v, set] = useState<Row>(() => Object.fromEntries(fields.map(f => [f.k, show(f, init[f.k])]))), [b, busy] = useState(false)
+  return <form className="form" onSubmit={async e => { e.preventDefault(); if (b) return; busy(true); try { await save(Object.fromEntries(fields.map(f => [f.k, read(f, v[f.k])]))) } finally { busy(false) } }}>
+    {fields.map(f => <Input key={f.k} f={f} v={v[f.k]} set={x => set(o => ({ ...o, [f.k]: x }))} />)}
+    {before}<div className="acts"><button className="btn" disabled={b}>{b ? 'Saving…' : label}</button>{children}</div></form>
+}
+/** Tucked away on purpose: moving something out of order, or deleting it, should never compete with the normal next step. */
+export function Control({ to, move, remove, ask, children }: { to?: [string, string][]; move?: (to: string) => any; remove?: () => any; ask?: string; children?: ReactNode }) {
+  if (!to?.length && !remove && !children) return null
+  return <details className="more"><summary>More controls</summary>{children}{!!to?.length && <Form go="Move it" fields={[{ k: 'to', label: 'Move straight to', type: 'select', req: true, opts: to, hint: 'Skips the usual steps.' }]} save={v => move!(v.to)} />}{remove && <div className="acts end"><Sure ask={ask ?? 'Delete it for good?'} run={remove}>Delete for good</Sure></div>}</details>
+}
+export const useOpts = () => { const c = useClub(); return { teams: [[null, 'Whole club'], ...c.teams.filter(t => t.active).map(t => [t.id, t.name])] as [any, string][], people: [[null, 'Nobody yet'], ...c.people.map(p => [p.id, p.name])] as [any, string][], events: [[null, 'No event'], ...c.events.map(e => [e.id, e.title])] as [any, string][] } }
+/** Teams this person may file things under. */
+export const useMyTeams = () => { const c = useClub(), o = useOpts(); return c.me.all_teams ? o.teams : o.teams.filter(t => t[0] && t[0] == c.me.team) }
+
+// ---------- words
+const F = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-IN', o)
+const f1 = F({ weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), f2 = F({ day: 'numeric', month: 'short', year: 'numeric' }), f3 = F({ hour: 'numeric', minute: '2-digit' })
+export const when = (v?: string | null) => v ? f1.format(new Date(v)) : 'No date yet'
+export const date = (v?: string | null) => v ? f2.format(new Date(v)) : ''
+export const time = (v: string) => f3.format(new Date(v))
+export const day0 = (d = new Date()) => d.toLocaleDateString('en-CA')
+export const due = (v?: string | null) => { if (!v) return null; const n = Math.round((+new Date(v + 'T00:00') - +new Date(day0() + 'T00:00')) / 864e5); return { late: n < 0, text: n < -1 ? `${-n} days late` : n == -1 ? 'Due yesterday' : n == 0 ? 'Due today' : n == 1 ? 'Due tomorrow' : 'Due ' + F({ weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(v + 'T00:00')) } }
+export const rs = (n: number) => '₹' + n.toLocaleString('en-IN')
+export const plural = (n: number, one: string, many = one + 's') => `${n} ${n == 1 ? one : many}`
+export const clubChanged = () => dispatchEvent(new Event('club-changed'))
+/** Slow on purpose: this is what makes stolen password hashes expensive to guess. The password itself never leaves the browser. */
+export async function lock(email: string, password: string, isNew = false) {
+  if (isNew && password.length < 10) throw new Error('Use at least 10 characters.') // the server never sees the length
+  const t = new TextEncoder(), k = await crypto.subtle.importKey('raw', t.encode(password.normalize('NFKC')), 'PBKDF2', false, ['deriveBits'])
+  const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: t.encode('hwi-sist:' + email.trim().toLowerCase()), iterations: 600_000 }, k, 256)
+  return btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+}

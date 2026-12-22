@@ -1,0 +1,663 @@
+import { Hono, type Context } from 'hono'
+import { HTTPException } from 'hono/http-exception'
+import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
+import * as z from 'zod'
+import { CAPS, type Db, type Q, type Row } from './db.ts'
+import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
+
+type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; link: string; publish: boolean; term: string; all_teams: boolean; caps: string[] }
+type Env = { Variables: { u: User } }
+type C = Context<Env>
+export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string } }
+
+const fail = (s: 400 | 401 | 403 | 404 | 409 | 429, message: string): never => { throw new HTTPException(s, { message }) }
+const need = <T>(v: T | undefined | null, what = 'That'): T => v ?? fail(404, `${what} isn’t here. It may have been removed.`)
+
+// ---------- input
+const S = (max = 200) => z.string().trim().max(max, `Keep it under ${max} characters.`)
+const R = (max = 200) => S(max).min(1, 'This can’t be empty.')
+const Id = z.number().int().positive().nullable()
+const When = z.iso.datetime({ offset: true, error: 'Pick a date and time.' }).nullable()
+const Email = z.string().trim().toLowerCase().pipe(z.email('That email doesn’t look right.').max(200))
+const Link = z.union([z.literal(''), z.url({ protocol: /^https$/, error: 'Use a full link that starts with https://' }).max(500)])
+const Team = z.string().max(40).nullable()
+const Pass = z.string().regex(KEY, 'Refresh the page and try again.')
+const Questions = z.array(z.strictObject({ label: R(200), type: z.enum(['short', 'long', 'choice']), options: z.array(R(100)).max(20).optional(), required: z.boolean() })).max(20)
+const body = async <T extends z.ZodType>(c: Context, s: T): Promise<z.output<T>> => {
+  const r = s.safeParse(await c.req.json().catch(() => fail(400, 'That request couldn’t be read.')))
+  if (r.success) return r.data
+  const i = r.error.issues[0]
+  return fail(400, `${i.path.length ? String(i.path.at(-1)).replaceAll('_', ' ') + ': ' : ''}${i.message}`)
+}
+const num = (c: Context, k = 'id') => { const n = Number(c.req.param(k)); return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : fail(404, 'Not found.') }
+const answersFor = (qs: any[], given: Record<string, string>) => {
+  const out: Record<string, string> = {}
+  for (const q of qs) {
+    const v = (given[q.label] ?? '').trim()
+    if (q.required && !v) fail(400, `“${q.label}” needs an answer.`)
+    if (v && q.type == 'choice' && !q.options?.includes(v)) fail(400, `Pick one of the options for “${q.label}”.`)
+    if (v) out[q.label] = v
+  }
+  return out
+}
+// column names only ever come from the schemas in this file, never from the request
+const insert = (q: Q, t: string, o: Row) => { const k = Object.keys(o); return q.one(`insert into ${t}(${k}) values(${k.map((_, i) => '$' + (i + 1))}) returning *`, k.map(x => pack(o[x]))) as Promise<Row> }
+const update = (q: Q, t: string, id: number, o: Row) => { const k = Object.keys(o); return k.length ? q.one(`update ${t} set ${k.map((x, i) => `${x}=$${i + 2}`)} where id=$1 returning *`, [id, ...k.map(x => pack(o[x]))]) : q.one(`select * from ${t} where id=$1`, [id]) }
+const pack = (v: any) => v && typeof v == 'object' && !(v instanceof Date) ? JSON.stringify(v) : v
+
+// ---------- rules
+const can = (u: User, cap: string) => u.caps.includes(cap)
+const must = (u: User, cap: string) => { if (!can(u, cap)) fail(403, 'Your role can’t do that. Ask a lead or the president.') }
+/** President and vice president. Nothing in the club is out of their reach. */
+const top = (u: User) => u.rank <= 1
+const inTeam = (u: User, team: string | null | undefined) => u.all_teams || (!!team && team === u.team)
+const mustTeam = (u: User, team: string | null | undefined) => { if (!inTeam(u, team)) fail(403, 'That belongs to another team.') }
+const runs = (u: User, e: Row) => can(u, 'events.manage') && inTeam(u, e.team) || e.lead_id === u.id
+const log = (q: Q, u: User | null, action: string, kind: string, ref?: number) => q.all('insert into history(user_id,action,kind,ref) values($1,$2,$3,$4)', [u?.id ?? null, action, kind, ref ?? null])
+const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string }) => insert(q, 'outbox', m)
+
+export const gaps = (e: Row) => ([
+  ['A one-line summary', e.summary], ['A date', e.starts_at], ['A place', e.place], ['Number of seats', e.capacity > 0],
+  ['The full description', e.about], ['Someone in charge', e.lead_id], ['Registration times', e.opens_at && e.closes_at], ['A crew', e.crew_count > 0],
+] as [string, any][]).filter(g => !g[1]).map(g => g[0])
+const EVENT = `select e.*, t.name team_name, l.name lead_name,
+ (select count(*)::int from event_crew c where c.event_id=e.id) crew_count,
+ (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='confirmed') seats,
+ (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='waitlisted') waiting,
+ (select count(*)::int from attendees a where a.event_id=e.id and active and checked_in_at is not null) arrived
+ from events e left join teams t on t.id=e.team left join users l on l.id=e.lead_id`
+const event = async (q: Q, id: number) => need(await q.one(EVENT + ' where e.id=$1', [id]), 'That event')
+
+// The waiting list moves in order: if the next team doesn't fit, nobody behind it jumps ahead.
+async function promote(q: Q, id: number, site: string) {
+  const e = need(await q.one('select * from events where id=$1 for update', [id]))
+  if (!['open', 'live'].includes(e.status)) return
+  let free = e.capacity - (await q.one(`select coalesce(sum(size),0)::int n from entries where event_id=$1 and status='confirmed'`, [id]))!.n
+  for (const w of await q.all(`select * from entries where event_id=$1 and status='waitlisted' order by id`, [id])) {
+    if (w.size > free) break
+    free -= w.size
+    await q.all(`update entries set status='confirmed' where id=$1`, [w.id])
+    for (const a of await q.all('select * from attendees where entry_id=$1 and active', [w.id]))
+      await mail(q, { name: a.name, email: a.email, kind: 'ticket', subject: `You’re in: ${e.title}`, body: `Hi ${a.name},\n\nA seat opened up for ${e.title} and it’s yours.\n\nYour ticket: ${site}/t/${a.code}` })
+  }
+}
+
+const MOVES: Record<string, Record<string, 'events.manage' | 'events.approve'>> = {
+  draft: { proposed: 'events.manage', cancelled: 'events.manage' },
+  proposed: { approved: 'events.approve', draft: 'events.approve' },
+  approved: { open: 'events.manage', cancelled: 'events.approve' },
+  open: { live: 'events.manage', approved: 'events.manage', cancelled: 'events.approve' },
+  live: { done: 'events.manage', open: 'events.manage' }, done: { live: 'events.approve' }, cancelled: { draft: 'events.approve' },
+}
+const STAGES: Record<string, string[]> = {
+  new: ['shortlisted', 'rejected', 'withdrawn'], shortlisted: ['interview', 'proposed', 'rejected', 'withdrawn'], interview: ['proposed', 'rejected', 'withdrawn'],
+  proposed: ['selected', 'interview', 'rejected', 'withdrawn'], selected: [], rejected: ['new'], withdrawn: ['new'],
+}
+
+export const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
+/** The public team page reads this. A profile is added only after that person switches it on. */
+export async function teamData(q: Q, base: string) {
+  const who = await q.all('select name,title,team,bio,link from users where publish and active')
+  return `${base}\nfor(const u of ${JSON.stringify(who).replaceAll('<', '\\u003c')}){const p=PEOPLE.find(p=>p.role===u.title&&(p.team||null)===u.team);if(p)Object.assign(p,{name:u.name,published:true,words:u.bio,links:u.link?[['Link',u.link]]:[]})}`
+}
+
+const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
+/** WhatsApp and friends don't run our code, so a shared event link needs its name and date in the page itself. */
+export async function shell(q: Q, html: string, path: string, site: string) {
+  const m = /^\/(e|apply)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
+  const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
+  const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : 'Join the HWI SIST crew'
+  const d = e ? [e.starts_at && new Date(e.starts_at).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }), e.place, e.summary].filter(Boolean).join('. ') : m[1] == 'e' ? 'Hackathons, workshops and more from the HackWithIndia chapter at Sathyabama.' : 'You don’t have to code. You do have to turn up.'
+  const og = Object.entries({ title: t, description: d, url: site + path, image: site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, v]) => `<meta property="og:${k}" content="${esc(v)}">`).join('')
+  return html.replace(/<title>.*?<\/title>/s, () => `<title>${esc(t)}</title><meta name="description" content="${esc(d)}">${og}<meta name="twitter:card" content="summary_large_image">`)
+}
+
+export function createApp(db: Db, o: Opts) {
+  const app = new Hono<Env>()
+  app.onError((e, c) => {
+    if (e instanceof HTTPException) return c.json({ error: e.message }, e.status)
+    const k = (e as any).code
+    if (k == '23505') return c.json({ error: 'That already exists.' }, 409)
+    if (k == '23503' || k == '23514' || k == '22003') return c.json({ error: 'Something in that form doesn’t match what’s saved. Refresh and try again.' }, 400)
+    console.error(e)
+    return c.json({ error: 'Something broke on our side. Try again in a minute.' }, 500)
+  })
+  const TOP = `select 1 from users u join roles r on r.id=u.role where u.active and r.rank<=1${o.demo ? '' : ' and u.pass is not null'}` // sample people have no passwords
+  const api = new Hono<Env>()
+  const ip = o.ip
+  // A custom header can't be sent by another site's form, which is what stops forged requests.
+  api.use('*', async (c, next) => {
+    if (c.req.method != 'GET' && c.req.header('x-hwi') != '1') fail(403, 'That request didn’t come from this site.')
+    if (Number(c.req.header('content-length') ?? 0) > 200_000) fail(400, 'That’s too much text.')
+    await next(); c.header('Cache-Control', 'no-store')
+  })
+  const login = async (c: C, id: number) => {
+    const t = token()
+    await db.all('delete from sessions where expires_at<now()'); await db.all(`delete from limits where until<now()-interval '1 hour'`)
+    await db.all(`insert into sessions values($1,$2,now()+interval '14 days')`, [sha(t), id])
+    setCookie(c, 'hwi', t, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 14 * 86400, secure: o.site.startsWith('https') })
+  }
+  const setting = async (k: string) => (await db.one('select value from settings where key=$1', [k]))?.value
+
+  // ---------- open to everyone
+  const pub = new Hono<Env>()
+  const slow = async (c: Context, k: string, n: number) => { if (await limited(db, `${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
+  const human = async (c: Context) => {
+    if (!o.turnstile) return
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: o.turnstile.secret, response: c.req.header('x-turnstile') ?? '', remoteip: ip(c) }) }).then(r => r.json() as Promise<{ success: boolean }>).catch(() => fail(409, 'We couldn’t check that you’re a person. Try again.'))
+    if (!r.success) fail(403, 'We couldn’t check that you’re a person. Wait for the tick, then try again.')
+  }
+  pub.get('/state', async c => c.json({ setup: !(await db.one('select 1 from users limit 1')), demo: !!o.demo, turnstile: o.turnstile?.site ?? null, recruiting: await setting('recruiting'), people: o.demo ? await db.all(`select u.id,u.name,r.name role from users u join roles r on r.id=u.role where u.id in(select min(id) from users where active group by role) order by r.rank`) : [] }))
+  pub.post('/setup', async c => {
+    await slow(c, 'setup', 10)
+    const b = await body(c, z.strictObject({ key: z.string(), name: R(100), email: Email, password: Pass, role: z.enum(['president', 'vice']).default('president') }))
+    if (!o.setupKey || sha(b.key.trim()) !== sha(o.setupKey)) fail(403, 'That setup key is wrong.')
+    const pass = hash(b.password)
+    const u = await db.tx(async q => {
+      await q.all('select pg_advisory_xact_lock(1)')
+      if (await q.one('select 1 from users limit 1')) fail(409, 'The club is already set up.')
+      return insert(q, 'users', { name: b.name, email: b.email, pass, role: b.role, title: b.role == 'vice' ? 'Vice President' : 'President', term: await setting0(q, 'term') })
+    })
+    await login(c, u.id); return c.json({ ok: true })
+  })
+  const setting0 = async (q: Q, k: string) => (await q.one('select value from settings where key=$1', [k]))?.value
+  pub.post('/login', async c => {
+    const b = await body(c, z.strictObject({ email: Email, password: Pass }))
+    if (await limited(db, `in:${ip(c)}:${b.email}`, 8) || await limited(db, 'in:' + b.email, 40)) fail(429, 'Too many tries. Wait a minute.')
+    const u = await db.one('select id,pass from users where lower(email)=$1 and active', [b.email])
+    if (!check(b.password, u?.pass)) fail(401, 'That email and password don’t match.')
+    await login(c, u!.id); return c.json({ ok: true })
+  })
+  if (o.demo) pub.post('/demo', async c => { const b = await body(c, z.strictObject({ id: z.number() })); need(await db.one('select 1 from users where id=$1', [b.id])); await login(c, b.id); return c.json({ ok: true }) })
+  const invited = (t: string) => db.one('select i.token,u.id,u.name,u.email,u.pass is not null known from invites i join users u on u.id=i.user_id where i.token=$1 and i.expires_at>now() and u.active', [sha(t)])
+  pub.get('/invite/:t', async c => { const i = await invited(c.req.param('t')); return i ? c.json({ name: i.name, email: i.email, known: i.known }) : fail(404, 'This link has expired or was already used. Ask for a new one.') })
+  pub.post('/invite/:t', async c => {
+    await slow(c, 'inv', 20)
+    const b = await body(c, z.strictObject({ password: Pass })), i = need(await invited(c.req.param('t')), 'This link'), pass = hash(b.password)
+    await db.tx(async q => {
+      if (!(await q.one('delete from invites where token=$1 returning 1 ok', [i.token]))) fail(409, 'This link was already used.')
+      await q.all('update users set pass=$2 where id=$1', [i.id, pass]); await q.all('delete from sessions where user_id=$1', [i.id])
+    })
+    await login(c, i.id); return c.json({ ok: true })
+  })
+  const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
+  /** What the homepage needs in one go: is a round open, and which event to show. */
+  pub.get('/now', async c => c.json({ now: new Date(), recruiting: !!(await setting('recruiting')), event: await db.one(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`) ?? null }))
+  pub.get('/events', async c => c.json(await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)))
+  pub.get('/events/:slug', async c => c.json({ ...need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event'), now: new Date() }))
+  pub.post('/events/:slug/register', async c => {
+    // A whole campus can share one address, so this limit is high on purpose.
+    await slow(c, 'reg', 600); await human(c)
+    const b = await body(c, z.strictObject({ team_name: S(80), people: z.array(z.strictObject({ name: R(100), email: Email })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
+    const r = await db.tx(async q => {
+      const e = need(await q.one(`select *, now() at_ from events where slug=$1 for update`, [c.req.param('slug')]), 'That event')
+      let n = await q.one('select * from entries where event_id=$1 and idem=$2', [e.id, b.idem])
+      if (!n) {
+        if (e.status != 'open' || e.opens_at && e.at_ < e.opens_at) fail(409, 'Registration isn’t open yet.')
+        if (e.closes_at && e.at_ > e.closes_at) fail(409, 'Registration has closed.')
+        const size = b.people.length, mails = b.people.map(p => p.email)
+        if (size < e.team_min || size > e.team_max) fail(400, e.team_max == 1 ? 'Register one person at a time.' : `Teams are ${e.team_min} to ${e.team_max} people.`)
+        if (e.team_max > 1 && !b.team_name) fail(400, 'Give your team a name.')
+        if (new Set(mails).size < size) fail(400, 'Everyone needs their own email.')
+        const answers = answersFor(e.questions, b.answers)
+        for (const m of mails) if (await q.one('select 1 from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, m])) fail(409, `${m} is already registered for this event.`)
+        const used = await q.one(`select coalesce(sum(size) filter(where status='confirmed'),0)::int c, count(*) filter(where status='waitlisted')::int w from entries where event_id=$1`, [e.id])
+        const status = !used!.w && used!.c + size <= e.capacity ? 'confirmed' : 'waitlisted'
+        n = await insert(q, 'entries', { event_id: e.id, team_name: b.team_name, status, size, answers, idem: b.idem })
+        for (const p of b.people) {
+          const k = code(); await insert(q, 'attendees', { entry_id: n.id, event_id: e.id, ...p, code: k })
+          await mail(q, { ...p, kind: 'ticket', subject: `${status == 'confirmed' ? 'Your ticket' : 'You’re on the waiting list'}: ${e.title}`, body: `Hi ${p.name},\n\n${status == 'confirmed' ? `You’re in for ${e.title}. Bring this ticket.` : `${e.title} is full right now. You’re on the waiting list, in order.`}\n\n${o.site}/t/${k}` })
+        }
+      }
+      return { status: n.status, tickets: await q.all('select name,code from attendees where entry_id=$1 and active order by id', [n.id]) }
+    })
+    return c.json(r)
+  })
+  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.place,e.status event_status,
+    exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked) certificate
+    from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
+  pub.get('/ticket/:k', async c => { await slow(c, 'tk', 300); const { id, entry_id, event_id, ...t } = await ticket(db, c.req.param('k')); return c.json(t) })
+  pub.post('/ticket/:k/cancel', async c => {
+    await db.tx(async q => {
+      const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for update', [t.event_id])
+      if (t.checked_in_at || !['approved', 'open'].includes(t.event_status)) fail(409, 'It’s too late to give this seat back. Tell someone at the desk.')
+      if (!(await q.one('update attendees set active=false where id=$1 and active and checked_in_at is null returning id', [t.id]))) return
+      await q.all(`update entries set size=greatest(1,size-1), status=case when exists(select 1 from attendees where entry_id=$1 and active) then status else 'cancelled' end where id=$1`, [t.entry_id])
+      await promote(q, t.event_id, o.site)
+    })
+    return c.json({ ok: true })
+  })
+  pub.post('/ticket/:k/feedback', async c => {
+    const b = await body(c, z.strictObject({ rating: z.number().int().min(1).max(5), good: S(2000), better: S(2000) })), t = await ticket(db, c.req.param('k'))
+    if (!t.checked_in_at || !['live', 'done'].includes(t.event_status)) fail(409, 'Feedback opens once you’ve been to the event.')
+    await db.all('insert into feedback(attendee_id,event_id,rating,good,better) values($1,$2,$3,$4,$5) on conflict(attendee_id) do update set rating=$3,good=$4,better=$5', [t.id, t.event_id, b.rating, b.good, b.better])
+    return c.json({ ok: true })
+  })
+  pub.get('/verify/:k', async c => { await slow(c, 'vf', 120); return c.json(need(await db.one('select x.code,x.name,x.issued_at,x.revoked,e.title,e.starts_at from certificates x join events e on e.id=x.event_id where x.code=$1', [c.req.param('k').toUpperCase()]), 'That certificate')) })
+  pub.get('/apply', async c => c.json({ open: await setting('recruiting'), form: await setting('form'), teams: await db.all('select id,name from teams where active order by pos') }))
+  pub.post('/apply', async c => {
+    await slow(c, 'apply', 60); await human(c)
+    if (!(await setting('recruiting'))) fail(409, 'Recruitment is closed right now.')
+    const b = await body(c, z.strictObject({ name: R(100), email: Email, year: R(40), course: R(100), first_team: R(40), second_team: Team, answers: z.record(z.string(), S(4000)), consent: z.literal(true, 'We need your OK to keep your application.') }))
+    if (b.first_team == b.second_team) b.second_team = null
+    const { consent, ...a } = b
+    await db.tx(async q => {
+      if (await q.one(`select 1 from applicants where lower(email)=$1 and stage not in('rejected','withdrawn')`, [b.email])) fail(409, 'There’s already an application from this email.')
+      const r = await insert(q, 'applicants', { ...a, answers: answersFor(await setting0(q, 'form'), b.answers) }); await log(q, null, 'A new application arrived', 'applicant', r.id)
+    })
+    return c.json({ ok: true })
+  })
+
+  pub.all('*', () => fail(404, 'Not found.'))
+  api.route('/public', pub)
+
+  // ---------- signed in
+  api.use('*', async (c, next) => {
+    const t = getCookie(c, 'hwi')
+    const u = t && await db.one(`select u.id,u.name,u.email,u.role,u.team,u.title,u.bio,u.link,u.publish,u.term,r.rank,r.all_teams,r.caps from sessions s join users u on u.id=s.user_id join roles r on r.id=u.role where s.token=$1 and s.expires_at>now() and u.active`, [sha(t)])
+    if (!u) fail(401, 'Sign in to continue.')
+    c.set('u', u as User); await next()
+  })
+  api.post('/logout', async c => { await db.all('delete from sessions where token=$1', [sha(getCookie(c, 'hwi')!)]); deleteCookie(c, 'hwi', { path: '/' }); return c.json({ ok: true }) })
+  api.get('/me', async c => c.json({
+    me: c.var.u, demo: !!o.demo, term: await setting('term'), caps: CAPS, teams: await db.all('select * from teams order by pos,id'), roles: await db.all('select id,name,rank from roles order by rank,name'),
+    people: can(c.var.u, 'club.view') ? await db.all('select id,name,team,title from users where active order by name') : [{ id: c.var.u.id, name: c.var.u.name, team: c.var.u.team, title: c.var.u.title }],
+    events: can(c.var.u, 'club.view') ? await db.all(`select id,title,status from events where status not in('cancelled') order by id desc limit 100`) : [],
+  }))
+
+  const APPL = `(a.interviewer=$1 or ($2 and ($3 or a.first_team=$4 or a.second_team=$4)))`
+  const applArgs = (u: User) => [u.id, can(u, 'recruit.view'), u.all_teams, u.team]
+  const mineTeam = '($1::text is null or team is null or team=$1)'
+  api.get('/today', async c => {
+    const u = c.var.u, id = u.id, v = can(u, 'club.view'), n = async (ok: boolean, sql: string, p: any[] = []) => ok ? (await db.one(sql, p))!.n as number : 0
+    return c.json({
+      tasks: await db.all(`select id,title,status,priority,team,due,checks,event_id from tasks where assignee=$1 and status<>'done' order by due nulls last, case priority when 'high' then 0 when 'normal' then 1 else 2 end, id`, [id]),
+      waiting: [
+        ...(can(u, 'events.approve') ? await db.all(`select 'event' kind,id,title from events where status='proposed' order by id`) : []),
+        ...(can(u, 'money.approve') ? await db.all(`select 'money' kind,id,title from money where status='pending' and ($2 or created_by is distinct from $1) order by id`, [id, top(u)]) : []),
+        ...(can(u, 'recruit.decide') ? await db.all(`select 'applicant' kind,id,name title from applicants where stage='proposed' order by id`) : []),
+        ...(can(u, 'tasks.manage') ? await db.all(`select 'task' kind,id,title from tasks where status='review' and ($1 or team=$2) and assignee is distinct from $3 order by id`, [u.all_teams, u.team, id]) : []),
+      ],
+      applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
+      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'`),
+      interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
+      shifts: await db.all(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`, [id]),
+      meetings: v ? await db.all(`select id,title,starts_at,place,team from meetings where starts_at>now()-interval '2 hours' and ${mineTeam} order by starts_at limit 5`, [u.all_teams ? null : u.team]) : [],
+      posts: v ? await db.all(`select p.*,u.name by_name from posts p left join users u on u.id=p.created_by where ($1::text is null or p.team is null or p.team=$1) order by pinned desc,id desc limit 4`, [u.all_teams ? null : u.team]) : [],
+      event: v ? await db.one(EVENT + ` where e.status in('approved','open','live') order by e.status='live' desc, e.starts_at nulls last limit 1`).then(e => e ? { ...e, gaps: gaps(e) } : null) : null,
+    })
+  })
+  // everything from here needs club.view, except a volunteer's own shifts, tasks and profile
+  const club = (c: C) => { must(c.var.u, 'club.view'); return c.var.u }
+  api.get('/search', async c => {
+    const u = club(c), s = '%' + (c.req.query('q') ?? '').slice(0, 60).replace(/[%_\\]/g, '\\$&') + '%'
+    return c.json((await Promise.all([
+      db.all(`select 'Task' kind,'/app/work?task='||id href,title from tasks where title ilike $1 order by id desc limit 6`, [s]),
+      db.all(`select 'Event' kind,'/app/events/'||id href,title from events where title ilike $1 order by id desc limit 6`, [s]),
+      db.all(`select 'Person' kind,'/app/people?person='||id href,name title from users where active and name ilike $1 order by name limit 6`, [s]),
+      db.all(`select 'Meeting' kind,'/app/work/meetings?meeting='||id href,title from meetings where title ilike $1 order by id desc limit 4`, [s]),
+      db.all(`select 'Library' kind,'/app/club/library' href,title from library where title ilike $1 order by id desc limit 4`, [s]),
+      can(u, 'recruit.view') ? db.all(`select 'Applicant' kind,'/app/people/recruiting?applicant='||id href,name title from applicants a where ${APPL} and name ilike $5 limit 5`, [...applArgs(u), s]) : [],
+    ])).flat())
+  })
+  api.get('/calendar', async c => {
+    const u = club(c), r = z.object({ from: z.iso.datetime(), to: z.iso.datetime() }).safeParse(c.req.query())
+    if (!r.success) return fail(400, 'Pick a month.')
+    const p = [r.data.from, r.data.to]
+    return c.json([
+      ...await db.all(`select 'event' kind,id,title,starts_at as at,team from events where starts_at>=$1 and starts_at<$2 and status not in('cancelled','draft')`, p),
+      ...await db.all(`select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1 and starts_at<$2`, p),
+      ...await db.all(`select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$3 and due>=left($1,10) and due<=left($2,10)`, [...p, u.id]),
+      ...await db.all(`select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$3 and stage='interview' and interview_at>=$1 and interview_at<$2`, [...p, u.id]),
+    ])
+  })
+
+  // ---------- tasks
+  const Task = z.strictObject({ title: R(), notes: S(5000), status: z.enum(['todo', 'doing', 'review', 'done']), priority: z.enum(['low', 'normal', 'high']), team: Team, assignee: Id, due: z.iso.date().nullable(), checks: z.array(z.strictObject({ t: R(), d: z.boolean() })).max(50), event_id: Id, meeting_id: Id }).partial()
+  const runsTask = (u: User, t: Row) => can(u, 'tasks.manage') && inTeam(u, t.team)
+  const seeTask = async (u: User, id: number) => { const t = need(await db.one('select * from tasks where id=$1', [id]), 'That task'); if (!can(u, 'club.view') && t.assignee !== u.id) fail(403, 'That task isn’t yours.'); return t }
+  api.get('/tasks', async c => c.json(await db.all(`select t.*,u.name who,e.title event,(select count(*)::int from comments c where c.kind='task' and c.ref=t.id) talk from tasks t left join users u on u.id=t.assignee left join events e on e.id=t.event_id where ($1 or t.assignee=$2) and (t.status<>'done' or t.done_at>now()-interval '60 days') order by due nulls last,t.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])))
+  api.post('/tasks', async c => {
+    const u = club(c), b = await body(c, Task); if (!b.title) fail(400, 'title: This can’t be empty.')
+    if (!runsTask(u, b)) { if (b.assignee !== u.id) fail(403, 'You can add tasks for yourself. A lead can assign them to others.'); if (b.team && b.team !== u.team) mustTeam(u, b.team) }
+    const t = await insert(db, 'tasks', { ...b, created_by: u.id, ...(b.status == 'done' ? { done_at: new Date() } : {}) }); await log(db, u, `Added the task “${t.title}”`, 'task', t.id); return c.json(t)
+  })
+  api.get('/tasks/:id', async c => { const t = await seeTask(c.var.u, num(c)); return c.json({ ...t, can: runsTask(c.var.u, t) || t.created_by === c.var.u.id && (!t.assignee || t.assignee === c.var.u.id), mine: t.assignee === c.var.u.id, comments: await db.all(`select c.id,c.user_id,c.body,c.created_at,u.name from comments c join users u on u.id=c.user_id where kind='task' and ref=$1 order by c.id`, [t.id]) }) })
+  api.patch('/tasks/:id', async c => {
+    const u = c.var.u, t = await seeTask(u, num(c)), b = await body(c, Task), boss = runsTask(u, t)
+    if (!boss) {
+      const own = t.created_by === u.id && (!t.assignee || t.assignee === u.id)
+      if (t.assignee !== u.id && !own) fail(403, 'Only the person doing it or their lead can change this.')
+      if (Object.keys(b).some(k => !(own ? ['title', 'notes', 'status', 'priority', 'due', 'checks', 'event_id'] : ['status', 'checks']).includes(k))) fail(403, 'You can move this task and tick its steps. A lead changes the rest.')
+    } else if ('team' in b) mustTeam(u, b.team)
+    const r = await update(db, 'tasks', t.id, { ...b, ...(b.status && b.status != t.status ? { done_at: b.status == 'done' ? new Date() : null } : {}) })
+    if (b.status && b.status != t.status) await log(db, u, b.status == 'done' ? `Finished “${t.title}”` : `Moved “${t.title}”`, 'task', t.id)
+    return c.json(r)
+  })
+  api.delete('/tasks/:id', async c => { const u = c.var.u, t = await seeTask(u, num(c)); if (!runsTask(u, t) && !(t.created_by === u.id && t.assignee === u.id)) fail(403, 'Only a lead can delete this.'); await db.tx(async q => { await q.all(`delete from comments where kind='task' and ref=$1`, [t.id]); await q.all('delete from tasks where id=$1', [t.id]); await log(q, u, `Deleted the task “${t.title}”`, 'task') }); return c.json({ ok: true }) })
+  api.post('/tasks/:id/comments', async c => { const t = await seeTask(c.var.u, num(c)), b = await body(c, z.strictObject({ body: R(2000) })); return c.json(await insert(db, 'comments', { kind: 'task', ref: t.id, user_id: c.var.u.id, body: b.body })) })
+
+  api.delete('/tasks/:id/comments/:c', async c => { const u = c.var.u, t = await seeTask(u, num(c)); need(await db.one(`delete from comments where id=$1 and kind='task' and ref=$2 and (user_id=$3 or $4) returning id`, [num(c, 'c'), t.id, u.id, runsTask(u, t)]), 'A comment you can remove'); return c.json({ ok: true }) })
+
+  // ---------- simple lists that all work the same way
+  const simple = (path: string, table: string, what: string, s: z.ZodObject<any>, cap: string, order: string, readCap = 'club.view', scoped = true) => {
+    api.get(`/${path}`, async c => { must(c.var.u, readCap); return c.json(await db.all(`select x.*,u.name by_name from ${table} x left join users u on u.id=x.created_by order by ${order}`)) })
+    api.post(`/${path}`, async c => { const u = c.var.u; must(u, cap); const b = await body(c, s) as Row; if (scoped && (b.team || cap != 'library.write')) mustTeam(u, b.team); const r = await insert(db, table, { ...b, created_by: u.id }); await log(db, u, `Added ${what} “${r.title ?? r.name}”`, path, r.id); return c.json(r) })
+    const own = async (c: C) => { const u = c.var.u; must(u, cap); const r = need(await db.one(`select * from ${table} where id=$1`, [num(c)])); if (scoped && r.created_by !== u.id) mustTeam(u, r.team); return r }
+    api.patch(`/${path}/:id`, async c => { const r = await own(c), b = await body(c, s.partial()) as Row; if (scoped && b.team && b.team !== r.team) mustTeam(c.var.u, b.team); if (scoped && b.team === null && r.team !== null) mustTeam(c.var.u, null); const n = await update(db, table, r.id, b); await log(db, c.var.u, `Changed ${what} “${r.title ?? r.name}”`, path, r.id); return c.json(n) })
+    api.delete(`/${path}/:id`, async c => { const r = await own(c); await db.all(`delete from ${table} where id=$1`, [r.id]); await log(db, c.var.u, `Removed ${what} “${r.title ?? r.name}”`, path); return c.json({ ok: true }) })
+  }
+  simple('posts', 'posts', 'the announcement', z.strictObject({ title: R(), body: S(5000), team: Team, pinned: z.boolean() }), 'post.write', 'x.pinned desc,x.id desc')
+  simple('meetings', 'meetings', 'the meeting', z.strictObject({ title: R(), starts_at: When.refine(v => v, 'Pick a date and time.'), place: S(), team: Team, agenda: S(5000), minutes: S(20000), present: z.array(z.number().int()).max(500) }).partial({ minutes: true, present: true }), 'meetings.manage', 'x.starts_at desc')
+  simple('library', 'library', 'to the library:', z.strictObject({ title: R(), url: Link.refine(v => v, 'Add the link.'), kind: R(40), team: Team, note: S(1000) }), 'library.write', 'x.kind,x.title')
+  simple('handover', 'handover', 'the handover note', z.strictObject({ title: R(), term: R(20), team: Team, does: S(5000), lives: S(5000), unfinished: S(5000) }), 'library.write', 'x.term desc,x.title')
+  simple('sponsors', 'sponsors', 'the sponsor', z.strictObject({ name: R(), contact: S(), stage: z.enum(['idea', 'contacted', 'talking', 'agreed', 'received', 'declined']), amount: z.number().int().min(0).max(1e9), next_step: S(), note: S(5000), owner: Id }), 'sponsors.manage', 'x.id desc', 'sponsors.manage', false)
+
+  // ---------- events
+  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000) }).partial()
+  const order = (e: Row) => {
+    const t = (v: any) => v ? +new Date(v) : null
+    if (t(e.ends_at) && t(e.starts_at) && t(e.ends_at)! <= t(e.starts_at)!) fail(400, 'The event has to end after it starts.')
+    if (t(e.closes_at) && t(e.opens_at) && t(e.closes_at)! <= t(e.opens_at)!) fail(400, 'Registration has to close after it opens.')
+    if ((e.team_max ?? 1) < (e.team_min ?? 1)) fail(400, 'The biggest team can’t be smaller than the smallest.')
+  }
+  const crewOn = async (u: User, id: number) => !!(await db.one('select 1 from event_crew where event_id=$1 and user_id=$2', [id, u.id]))
+  const door = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e) && !(await crewOn(c.var.u, e.id))) fail(403, 'You’re not on the crew for this event.'); return e }
+  const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
+  api.get('/events', async c => c.json((await db.all(EVENT + ` where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2) order by e.starts_at desc nulls first,e.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
+  api.post('/events', async c => {
+    const u = c.var.u; must(u, 'events.propose'); const b = await body(c, Ev); if (!b.title) fail(400, 'title: This can’t be empty.'); order(b)
+    if (b.team) mustTeam(u, b.team)
+    const slug = (b.title!.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
+    const e = await insert(db, 'events', { ...b, team: b.team ?? u.team, slug, lead_id: b.lead_id ?? u.id, created_by: u.id }); await log(db, u, `Started the event “${e.title}”`, 'event', e.id); return c.json(e)
+  })
+  api.get('/events/:id', async c => {
+    const u = c.var.u, e = await event(db, num(c)), run = runs(u, e), crew = await crewOn(u, e.id); if (!can(u, 'club.view') && !crew) fail(403, 'You’re not on the crew for this event.')
+    return c.json({ ...e, gaps: gaps(e), can: { run, door: run || crew, approve: can(u, 'events.approve'), certify: can(u, 'certificates.issue') }, any: can(u, 'override') && run ? Object.keys(MOVES).filter(s => s != e.status) : [], moves: Object.entries(MOVES[e.status]).filter(([, cap]) => cap == 'events.manage' ? run : can(u, cap)).map(m => m[0]),
+      crew: await db.all('select c.user_id,c.job,u.name from event_crew c join users u on u.id=c.user_id where event_id=$1 order by u.name', [e.id]) })
+  })
+  api.patch('/events/:id', async c => {
+    const u = c.var.u, id = num(c), e = await boss(c), b = await body(c, Ev); order({ ...e, ...b }); if ('team' in b && b.team !== e.team) mustTeam(u, b.team)
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [id])
+      const seats = (await event(q, id)).seats
+      if (b.capacity != null && b.capacity < seats) fail(409, `${seats} people already have a seat, so it can’t go below that.`)
+      const n = await update(q, 'events', id, b); if (['open', 'live'].includes(e.status) && (!n!.starts_at || !n!.place || !n!.summary)) fail(409, 'People have registered for this, so it needs a summary, date and place.')
+      if (b.capacity != null) await promote(q, id, o.site); await log(q, u, `Changed “${e.title}”`, 'event', id)
+    })
+    return c.json({ ok: true })
+  })
+  api.post('/events/:id/move', async c => {
+    const u = c.var.u, id = num(c), { to } = await body(c, z.strictObject({ to: z.enum(Object.keys(MOVES) as [string, ...string[]]) }))
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [id]); const e = await event(q, id), cap = MOVES[e.status][to]
+      const skip = can(u, 'override') && runs(u, e) && to != e.status
+      if (!cap && !skip) fail(409, 'This event has already moved on. Refresh to see where it is.')
+      if (!skip && (cap == 'events.manage' ? !runs(u, e) : !can(u, cap))) fail(403, 'Your role can’t make that change.')
+      const missing = gaps(e).filter(g => ['A one-line summary', 'A date', 'A place', 'Number of seats'].includes(g))
+      if (['open', 'live'].includes(to) && missing.length) fail(409, `Still missing: ${missing.join(', ').toLowerCase()}.`)
+      await q.all('update events set status=$2 where id=$1', [id, to])
+      if (to == 'cancelled' && e.status != 'done') for (const a of await q.all('select name,email from attendees where event_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `Cancelled: ${e.title}`, body: `Hi ${a.name},\n\n${e.title} isn’t happening any more. We’re sorry. You don’t need to do anything.` })
+      if (to == 'open') await promote(q, id, o.site)
+      await log(q, u, `Moved “${e.title}” to ${to}`, 'event', id)
+    })
+    return c.json({ ok: true })
+  })
+  // everything that hangs off an event goes with it; its tasks and money stay, no longer tied to an event
+  api.delete('/events/:id', async c => {
+    const u = c.var.u; must(u, 'delete'); const e = await boss(c)
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [e.id])
+      for (const t of ['tasks', 'money']) await q.all(`update ${t} set event_id=null where event_id=$1`, [e.id])
+      for (const t of ['feedback', 'certificates', 'attendees', 'entries', 'desk']) await q.all(`delete from ${t} where event_id=$1`, [e.id])
+      await q.all('delete from events where id=$1', [e.id]); await log(q, u, `Deleted the event “${e.title}” and its ${e.seats} registrations`, 'event')
+    }); return c.json({ ok: true })
+  })
+  api.put('/events/:id/crew', async c => {
+    const e = await boss(c), b = await body(c, z.array(z.strictObject({ user_id: z.number().int().positive(), job: S(80) })).max(300))
+    await db.tx(async q => { await q.all('delete from event_crew where event_id=$1', [e.id]); for (const m of new Map(b.map(x => [x.user_id, x])).values()) await insert(q, 'event_crew', { event_id: e.id, ...m }); await log(q, c.var.u, `Set the crew for “${e.title}”`, 'event', e.id) }); return c.json({ ok: true })
+  })
+  const entries = (id: number) => db.all(`select n.id,n.team_name,n.status,n.size,n.answers,n.created_at,(select json_agg(json_build_object('id',a.id,'name',a.name,'email',a.email,'in',a.checked_in_at) order by a.id) from attendees a where a.entry_id=n.id and a.active) people from entries n where event_id=$1 order by case status when 'confirmed' then 0 when 'waitlisted' then 1 else 2 end,n.id`, [id])
+  api.get('/events/:id/entries', async c => c.json(await entries((await boss(c)).id)))
+  api.post('/events/:id/entries/:entry/cancel', async c => {
+    const e = await boss(c); await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [e.id])
+      if (await q.one('select 1 from attendees where entry_id=$1 and checked_in_at is not null', [num(c, 'entry')])) fail(409, 'Someone here has already checked in.')
+      need(await q.one(`update entries set status='cancelled' where id=$1 and event_id=$2 returning id`, [num(c, 'entry'), e.id])); await q.all('update attendees set active=false where entry_id=$1', [num(c, 'entry')]); await promote(q, e.id, o.site); await log(q, c.var.u, `Cancelled a registration for “${e.title}”`, 'event', e.id)
+    }); return c.json({ ok: true })
+  })
+  /** Gives a seat even when the event is full, or brings a cancelled registration back. */
+  api.post('/events/:id/entries/:entry/seat', async c => {
+    must(c.var.u, 'override'); const e = await boss(c), id = num(c, 'entry')
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [e.id])
+      const n = need(await q.one('select * from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration'); if (n.status == 'confirmed') fail(409, 'They already have a seat.')
+      if (n.status == 'cancelled') await q.all('update attendees set active=true where entry_id=$1', [id])
+      await q.all(`update entries set status='confirmed',size=(select count(*) from attendees where entry_id=$1 and active) where id=$1`, [id])
+      for (const a of await q.all('select name,email,code from attendees where entry_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'ticket', subject: `You’re in: ${e.title}`, body: `Hi ${a.name},\n\nYou have a seat at ${e.title}.\n\nYour ticket: ${o.site}/t/${a.code}` })
+      await log(q, c.var.u, `Gave a seat at “${e.title}” by hand`, 'event', e.id)
+    }); return c.json({ ok: true })
+  })
+  api.patch('/events/:id/attendees/:a', async c => { const e = await boss(c), b = await body(c, z.strictObject({ name: R(100), email: Email })); need(await db.one('update attendees set name=$3,email=$4 where id=$1 and event_id=$2 returning id', [num(c, 'a'), e.id, b.name, b.email]), 'That person'); await log(db, c.var.u, `Corrected someone’s details for “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
+  api.delete('/events/:id/entries/:entry', async c => {
+    must(c.var.u, 'delete'); const e = await boss(c), id = num(c, 'entry')
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [e.id]); need(await q.one('select 1 from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration')
+      for (const t of ['feedback', 'certificates']) await q.all(`delete from ${t} where attendee_id in(select id from attendees where entry_id=$1)`, [id])
+      await q.all('delete from attendees where entry_id=$1', [id]); await q.all('delete from entries where id=$1', [id])
+      await promote(q, e.id, o.site); await log(q, c.var.u, `Deleted a registration for “${e.title}”`, 'event', e.id)
+    }); return c.json({ ok: true })
+  })
+  api.get('/events/:id/export.csv', async c => {
+    const e = await boss(c), qs = e.questions.map((q: any) => q.label) as string[]
+    // a leading = + - @ would run as a formula when the file is opened in a spreadsheet
+    const cell = (v: any) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replaceAll('"', '""')}"` }
+    const rows = [['Team', 'Status', 'Name', 'Email', 'Checked in', ...qs], ...(await entries(e.id)).flatMap(n => (n.people ?? []).map((p: any) => [n.team_name, n.status, p.name, p.email, p.in ?? '', ...qs.map(q => n.answers[q])]))]
+    await log(db, c.var.u, `Exported the list for “${e.title}”`, 'event', e.id)
+    c.header('Content-Type', 'text/csv; charset=utf-8'); c.header('Content-Disposition', `attachment; filename="${e.slug}.csv"`)
+    return c.body('\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'))
+  })
+  api.get('/events/:id/door', async c => {
+    const e = await door(c), q = (c.req.query('q') ?? '').trim().slice(0, 60)
+    return c.json({ title: e.title, status: e.status, seats: e.seats, arrived: e.arrived,
+      found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,a.checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%']),
+      recent: await db.all('select a.name,n.team_name,a.checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.checked_in_at is not null order by a.checked_in_at desc limit 8', [e.id]),
+      desk: await db.all('select d.*,u.name by_name from desk d left join users u on u.id=d.created_by where event_id=$1 order by status desc,d.id desc limit 50', [e.id]) })
+  })
+  api.post('/events/:id/checkin', async c => {
+    const e = await door(c), b = await body(c, z.strictObject({ code: R(200) })), k = b.code.split('/').pop()!.toUpperCase()
+    if (!['open', 'live'].includes(e.status)) fail(409, 'Check-in works once the event is open or live.')
+    // the "is null" check and the write are one statement, so two scanners can't both let the same ticket in
+    const hit = await db.one(`update attendees a set checked_in_at=now(),checked_in_by=$3 from entries n where n.id=a.entry_id and n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active and a.checked_in_at is null returning a.name,n.team_name`, [k, e.id, c.var.u.id])
+    if (hit) return c.json({ ok: true, ...hit })
+    const a = await db.one('select a.name,a.active,a.event_id,a.checked_in_at,n.status,n.team_name from attendees a join entries n on n.id=a.entry_id where a.code=$1', [k])
+    if (!a || a.event_id !== e.id) return c.json({ ok: false, why: a ? 'This ticket is for a different event.' : 'No ticket has this code.' })
+    return c.json({ ok: false, name: a.name, team_name: a.team_name, at: a.checked_in_at, why: a.checked_in_at ? 'Already checked in' : !a.active ? 'This ticket was cancelled.' : 'Still on the waiting list.' })
+  })
+  api.post('/events/:id/checkin/undo', async c => { const e = await boss(c), b = await body(c, z.strictObject({ code: R(40) })); const a = need(await db.one('update attendees set checked_in_at=null,checked_in_by=null where code=$1 and event_id=$2 returning id', [b.code, e.id])); await log(db, c.var.u, `Undid a check-in at “${e.title}”`, 'attendee', a.id); return c.json({ ok: true }) })
+  api.post('/events/:id/desk', async c => { const e = await door(c), b = await body(c, z.strictObject({ kind: z.enum(['help', 'incident']), body: R(2000), place: S(100) })); return c.json(await insert(db, 'desk', { ...b, event_id: e.id, created_by: c.var.u.id })) })
+  api.post('/events/:id/desk/:d/close', async c => { const e = await door(c); need(await db.one(`update desk set status='closed',closed_at=now() where id=$1 and event_id=$2 returning id`, [num(c, 'd'), e.id])); return c.json({ ok: true }) })
+  api.delete('/events/:id/desk/:d', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from desk where id=$1 and event_id=$2 returning id', [num(c, 'd'), e.id])); await log(db, c.var.u, `Deleted a desk note from “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
+  api.delete('/events/:id/feedback/:a', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from feedback where attendee_id=$1 and event_id=$2 returning rating', [num(c, 'a'), e.id])); await log(db, c.var.u, `Deleted a piece of feedback on “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
+  api.get('/events/:id/report', async c => {
+    const e = await boss(c), one = (s: string) => db.one(s, [e.id])
+    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, tasks: await one(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`), money: await one(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`),
+      desk: await one(`select count(*)::int total,count(*) filter(where kind='incident')::int incidents,count(*) filter(where status='open')::int open from desk where event_id=$1`), rating: await one('select count(*)::int n,round(avg(rating),1)::float avg from feedback where event_id=$1'), said: await db.all('select attendee_id id,rating,good,better from feedback where event_id=$1 order by created_at desc limit 100', [e.id]), certificates: await db.all('select code,name,issued_at,revoked from certificates where event_id=$1 order by name', [e.id]) })
+  })
+  api.post('/events/:id/certificates', async c => {
+    must(c.var.u, 'certificates.issue'); const e = await event(db, num(c)); if (e.status != 'done') fail(409, 'Finish the event first. Certificates go to the people who checked in.')
+    const n = await db.tx(async q => { const who = await q.all('select a.id,a.name from attendees a left join certificates x on x.attendee_id=a.id where a.event_id=$1 and a.active and a.checked_in_at is not null and x.code is null', [e.id]); for (const a of who) await q.all('insert into certificates(code,attendee_id,event_id,name,issued_by) values($1,$2,$3,$4,$5)', [code(10), a.id, e.id, a.name, c.var.u.id]); if (who.length) await log(q, c.var.u, `Issued ${who.length} certificates for “${e.title}”`, 'event', e.id); return who.length })
+    return c.json({ issued: n })
+  })
+  api.get('/certificates', async c => { must(c.var.u, 'certificates.issue'); return c.json(await db.all('select x.*,e.title from certificates x join events e on e.id=x.event_id order by issued_at desc,x.name limit 1000')) })
+  api.post('/certificates/:k/revoke', async c => { must(c.var.u, 'certificates.issue'); need(await db.one('update certificates set revoked=not revoked where code=$1 returning code', [c.req.param('k')])); await log(db, c.var.u, 'Changed whether a certificate is valid', 'certificate'); return c.json({ ok: true }) })
+
+  api.patch('/certificates/:k', async c => { must(c.var.u, 'certificates.issue'); const b = await body(c, z.strictObject({ name: R(100) })); need(await db.one('update certificates set name=$2 where code=$1 returning code', [c.req.param('k'), b.name])); await log(db, c.var.u, `Corrected the name on a certificate to ${b.name}`, 'certificate'); return c.json({ ok: true }) })
+  api.delete('/certificates/:k', async c => { must(c.var.u, 'delete'); const x = need(await db.one('delete from certificates where code=$1 returning name', [c.req.param('k')])); await log(db, c.var.u, `Deleted ${x.name}’s certificate`, 'certificate'); return c.json({ ok: true }) })
+
+  // ---------- recruiting
+  const applicant = async (c: C) => need(await db.one(`select a.* from applicants a where ${APPL} and a.id=$5`, [...applArgs(c.var.u), num(c)]), 'That application')
+  api.get('/applicants', async c => c.json(await db.all(`select a.id,a.name,a.year,a.course,a.first_team,a.second_team,a.stage,a.interview_at,a.interviewer,a.created_at,(select count(*)::int from reviews r where r.applicant_id=a.id) reviews from applicants a where ${APPL} order by a.id desc`, applArgs(c.var.u))))
+  api.get('/applicants/:id', async c => {
+    const u = c.var.u, a = await applicant(c), all = await db.all('select r.*,u.name from reviews r join users u on u.id=r.user_id where applicant_id=$1 order by r.updated_at', [a.id]), mine = all.find(r => r.user_id === u.id), see = !!mine || can(u, 'recruit.decide')
+    // you see other people's scores after writing your own, so nobody copies the first opinion
+    return c.json({ ...a, rubric: await setting('rubric'), mine: mine ?? null, reviews: see ? all : [], hidden: see ? 0 : all.length, any: can(u, 'override') ? Object.keys(STAGES).filter(s => s != a.stage) : [], moves: can(u, 'recruit.view') ? STAGES[a.stage].filter(s => s != 'selected' || can(u, 'recruit.decide')) : [] })
+  })
+  api.put('/applicants/:id/review', async c => {
+    const a = await applicant(c), rubric: string[] = await setting('rubric'), b = await body(c, z.strictObject({ scores: z.record(z.string(), z.number().int().min(1).max(5)), note: S(5000) }))
+    if (Object.keys(b.scores).some(k => !rubric.includes(k))) fail(400, 'The scoring list changed. Refresh and try again.')
+    await db.all('insert into reviews(applicant_id,user_id,scores,note) values($1,$2,$3,$4) on conflict(applicant_id,user_id) do update set scores=$3,note=$4,updated_at=now()', [a.id, c.var.u.id, JSON.stringify(b.scores), b.note]); return c.json({ ok: true })
+  })
+  api.post('/applicants/:id/move', async c => {
+    const u = c.var.u, first = await applicant(c); must(u, 'recruit.view')
+    const b = await body(c, z.strictObject({ to: z.enum(Object.keys(STAGES) as [string, ...string[]]), interview_at: When.optional(), interview_place: S().optional(), interviewer: Id.optional(), offer_team: Team.optional(), offer_title: S(100).optional() }))
+    const { to, ...x } = b
+    await db.tx(async q => {
+      const a = need(await q.one('select * from applicants where id=$1 for update', [first.id]))
+      if (to !== a.stage && !STAGES[a.stage].includes(to) && !can(u, 'override') || to === a.stage && to != 'interview') fail(409, 'This application has already moved on. Refresh to see where it is.')
+      if (to == 'selected') { must(u, 'recruit.decide'); if (!a.offer_team) fail(400, 'Offer them a place first, so we know which team they join.') }
+      if (to == 'interview' && !(x.interview_at ?? a.interview_at)) fail(400, 'Pick a time for the interview.')
+      if (to == 'proposed' && !(x.offer_team ?? a.offer_team)) fail(400, 'Pick the team they’d join.')
+      if (to == 'proposed') mustTeam(u, x.offer_team ?? a.offer_team)
+      const n = (await update(q, 'applicants', a.id, { ...x, stage: to, ...(to == 'proposed' ? { proposed_by: u.id } : {}) }))!
+      const say = (subject: string, text: string) => mail(q, { name: a.name, email: a.email, kind: 'recruiting', subject, body: `Hi ${a.name},\n\n${text}` })
+      if (to == 'interview') await say('Your HWI SIST interview', `We’d like to talk to you.\n\nWhen: ${new Date(n.interview_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'short' })}\nWhere: ${n.interview_place || 'We’ll tell you soon'}\n\nReply if that time doesn’t work.`)
+      if (to == 'rejected') await say('About your HWI SIST application', 'Thank you for applying. We can’t offer you a place this time. Events are open to everyone, and you can apply again next time.')
+      if (to == 'selected') {
+        if (await q.one('select 1 from users where lower(email)=lower($1)', [a.email])) fail(409, 'Someone with this email is already in the crew.')
+        const m = await insert(q, 'users', { name: a.name, email: a.email, role: 'member', team: n.offer_team, title: n.offer_title, term: await setting0(q, 'term') }), t = token()
+        await q.all(`insert into invites values($1,$2,now()+interval '14 days')`, [sha(t), m.id])
+        await say('Welcome to HWI SIST', `You’re in.\n\nSet your password and start here (the link works for 14 days):\n${o.site}/app/invite/${t}`)
+      }
+      await log(q, u, `Moved an application to ${to}`, 'applicant', a.id)
+    })
+    return c.json({ ok: true })
+  })
+
+  api.patch('/applicants/:id', async c => { const u = c.var.u, a = await applicant(c); must(u, 'recruit.decide'); const b = await body(c, z.strictObject({ name: R(100), email: Email, year: S(40), course: S(100), first_team: R(40), second_team: Team }).partial()); await update(db, 'applicants', a.id, b); await log(db, u, 'Corrected an application', 'applicant', a.id); return c.json({ ok: true }) })
+  api.delete('/applicants/:id', async c => { const u = c.var.u, a = await applicant(c); must(u, 'delete'); await db.all('delete from applicants where id=$1', [a.id]); await log(db, u, 'Deleted an application', 'applicant'); return c.json({ ok: true }) })
+
+  // ---------- money
+  const seeMoney = `(m.created_by=$1 or $2 or ($3 and m.team=$4))`, moneyArgs = (u: User) => [u.id, can(u, 'money.approve'), can(u, 'tasks.manage'), u.team]
+  api.get('/money', async c => c.json(await db.all(`select m.*,u.name by_name,d.name decided_name,e.title event from money m left join users u on u.id=m.created_by left join users d on d.id=m.decided_by left join events e on e.id=m.event_id where ${seeMoney} order by m.status='pending' desc,m.id desc`, moneyArgs(c.var.u))))
+  api.post('/money', async c => {
+    const u = c.var.u; must(u, 'money.request'); const b = await body(c, z.strictObject({ kind: z.enum(['budget', 'expense']), title: R(), amount: z.number().int().positive('Enter an amount.').max(1e9), note: S(2000), receipt: Link, team: Team, event_id: Id }))
+    if (b.kind == 'expense' && !b.receipt) fail(400, 'receipt: Add a link to the bill or receipt.')
+    if (b.team) mustTeam(u, b.team); const m = await insert(db, 'money', { ...b, team: b.team ?? u.team, created_by: u.id }); await log(db, u, `Asked for money: “${m.title}”`, 'money', m.id); return c.json(m)
+  })
+  api.post('/money/:id/decide', async c => {
+    const u = c.var.u; must(u, 'money.approve'); const b = await body(c, z.strictObject({ to: z.enum(['approved', 'rejected', 'paid', 'pending']), decision: S(1000) })), m = need(await db.one('select * from money where id=$1', [num(c)]))
+    const own = m.created_by === u.id, from = b.to == 'paid' ? 'approved' : 'pending'
+    if (own && !top(u)) fail(403, 'Someone else has to decide on your own request.')
+    if (m.status != from && !can(u, 'override')) fail(409, 'Someone already decided on this. Refresh to see it.')
+    if (b.to == 'rejected' && !b.decision) fail(400, 'Say why, so they know what to change.')
+    if (!(await db.one(`update money set status=$2,decision=case when $3='' then decision else $3 end,decided_by=case when $2='pending' then null else $4::int end where id=$1 and status=$5 returning id`, [m.id, b.to, b.decision, u.id, m.status]))) fail(409, 'Someone already decided on this. Refresh to see it.')
+    await log(db, u, `Marked ${own ? 'their own request ' : ''}“${m.title}” as ${b.to}`, 'money', m.id); return c.json({ ok: true })
+  })
+  const Money = z.strictObject({ kind: z.enum(['budget', 'expense']), title: R(), amount: z.number().int().positive('Enter an amount.').max(1e9), note: S(2000), receipt: Link, team: Team, event_id: Id }).partial()
+  api.patch('/money/:id', async c => {
+    const u = c.var.u, m = need(await db.one('select * from money where id=$1', [num(c)]), 'That request'), own = m.created_by === u.id, b = await body(c, Money)
+    if (!(top(u) || own && m.status == 'pending' || !own && can(u, 'money.approve') && can(u, 'override'))) fail(403, own ? 'It’s already been decided. Ask the president to change it.' : 'That request isn’t yours.')
+    if (b.team && b.team !== m.team) mustTeam(u, b.team)
+    await db.tx(async q => { if ((await q.one('select status from money where id=$1 for update', [m.id]))?.status !== m.status) fail(409, 'Someone just decided on this. Refresh to see it.'); await update(q, 'money', m.id, b) })
+    await log(db, u, `Changed “${m.title}”${b.amount && b.amount != m.amount ? ` from ₹${m.amount} to ₹${b.amount}` : ''}`, 'money', m.id); return c.json({ ok: true })
+  })
+  api.delete('/money/:id', async c => { const u = c.var.u, m = need(await db.one(`delete from money where id=$1 and (created_by=$2 and status='pending' or $3) returning title,amount,status`, [num(c), u.id, can(u, 'delete') && can(u, 'money.approve')]), 'A request you can take back'); await log(db, u, `Removed the ${m.status} request “${m.title}” for ₹${m.amount}`, 'money'); return c.json({ ok: true }) })
+
+  // ---------- people
+  const role = async (id: string) => need(await db.one('select * from roles where id=$1', [id]), 'That role')
+  /** Is this role beyond you? Yes if it's senior, or if it holds a permission you don't: otherwise you could hand it to yourself. */
+  const above = (u: User, r: Row) => !top(u) && (r.rank < u.rank || r.all_teams && !u.all_teams || r.caps.some((x: string) => !can(u, x)))
+  const invite = async (q: Q, id: number) => { const t = token(); await q.all('delete from invites where user_id=$1', [id]); await q.all(`insert into invites values($1,$2,now()+interval '7 days')`, [sha(t), id]); return `${o.site}/app/invite/${t}` }
+  api.get('/people', async c => { const u = club(c), boss = can(u, 'people.manage'); return c.json((await db.all(`select u.id,u.name,u.email,u.role,r.name role_name,r.rank,r.caps,r.all_teams,u.team,u.title,u.active,u.term,u.bio,u.link,u.publish,u.pass is null pending,(select count(*)::int from tasks t where t.assignee=u.id and status='done') finished,(select count(*)::int from event_crew c where c.user_id=u.id) events from users u join roles r on r.id=u.role where u.active or $1 order by u.active desc,r.rank,u.name`, [boss])).map(({ caps, all_teams, ...p }) => ({ ...p, email: boss || p.id === u.id ? p.email : undefined, manage: boss && !above(u, { rank: p.rank, caps, all_teams }) }))) })
+  api.patch('/profile', async c => { const b = await body(c, z.strictObject({ name: R(100), bio: S(1000), link: Link, publish: z.boolean() })); await update(db, 'users', c.var.u.id, b); return c.json({ ok: true }) })
+  api.post('/profile/password', async c => { const b = await body(c, z.strictObject({ old: Pass, password: Pass })), u = await db.one('select pass from users where id=$1', [c.var.u.id]); if (await limited(db, 'pw:' + c.var.u.id, 8)) fail(429, 'Too many tries. Wait a minute.'); if (!check(b.old, u!.pass)) fail(403, 'Your current password is wrong.'); await db.all('update users set pass=$2 where id=$1', [c.var.u.id, hash(b.password)]); await db.all('delete from sessions where user_id=$1 and token<>$2', [c.var.u.id, sha(getCookie(c, 'hwi')!)]); return c.json({ ok: true }) })
+  api.post('/people', async c => {
+    const u = c.var.u; must(u, 'people.manage'); const b = await body(c, z.strictObject({ name: R(100), email: Email, role: R(40), team: Team, title: S(100) })); if (above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
+    if (await db.one('select 1 from users where lower(email)=$1', [b.email])) fail(409, 'Someone with this email is already in the crew.')
+    const link = await db.tx(async q => { const n = await insert(q, 'users', { ...b, term: await setting0(q, 'term') }); await log(q, u, `Invited ${b.name}`, 'person', n.id); return invite(q, n.id) }); return c.json({ link })
+  })
+  const target = async (c: C) => { must(c.var.u, 'people.manage'); const p = need(await db.one('select u.*,r.rank,r.caps,r.all_teams from users u join roles r on r.id=u.role where u.id=$1', [num(c)]), 'That person'); if (above(c.var.u, p)) fail(403, 'You can’t change someone above your own role.'); return p }
+  api.patch('/people/:id', async c => {
+    const u = c.var.u, p = await target(c), b = await body(c, z.strictObject({ name: R(100), email: Email, bio: S(1000), link: Link, publish: z.boolean(), role: R(40), team: Team, title: S(100), active: z.boolean(), term: S(20) }).partial()); if (b.role && above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
+    if (['bio', 'link', 'publish'].some(k => k in b) && !top(u) && p.id !== u.id) fail(403, 'Only the president or vice president can change someone else’s public profile.')
+    // the password is tied to the email, so a new email needs a new password
+    const moved = !!b.email && b.email !== p.email; if (moved && p.id === u.id) fail(409, 'Change your own email from your profile, with your password.')
+    const link = await db.tx(async q => {
+      await q.all('select pg_advisory_xact_lock(1)')
+      if (moved && await q.one('select 1 from users where lower(email)=$1 and id<>$2', [b.email, p.id])) fail(409, 'Someone with this email is already in the crew.')
+      await update(q, 'users', p.id, b); if (moved) { await q.all('update users set pass=null where id=$1', [p.id]); await q.all('delete from sessions where user_id=$1', [p.id]) }
+      if (!(await q.one(TOP))) fail(409, 'The club always needs a president or vice president who can sign in. Give another person that role first.')
+      if (b.active === false) await q.all('delete from sessions where user_id=$1', [p.id]); if (b.active === false) await q.all('delete from invites where user_id=$1', [p.id])
+      await log(q, u, b.active === false ? `Moved ${p.name} to past crew` : `Changed ${p.name}’s place in the crew`, 'person', p.id)
+      return moved && p.active ? invite(q, p.id) : undefined
+    }); return c.json({ ok: true, link })
+  })
+  // Work they did stays and shows no name; their comments and scores go. The log keeps the name.
+  api.delete('/people/:id', async c => {
+    const u = c.var.u, p = await target(c); must(u, 'delete'); if (p.id === u.id) fail(409, 'You can’t delete yourself. Someone else has to.')
+    await db.tx(async q => {
+      await q.all('select pg_advisory_xact_lock(1)')
+      await q.all(`update history set action=action||' (by '||$2||')',user_id=null where user_id=$1`, [p.id, p.name])
+      for (const [t, k] of [['events', 'lead_id'], ['events', 'created_by'], ['attendees', 'checked_in_by'], ['desk', 'created_by'], ['certificates', 'issued_by'], ['meetings', 'created_by'], ['tasks', 'assignee'], ['tasks', 'created_by'], ['posts', 'created_by'], ['applicants', 'interviewer'], ['applicants', 'proposed_by'], ['money', 'created_by'], ['money', 'decided_by'], ['sponsors', 'owner'], ['sponsors', 'created_by'], ['library', 'created_by'], ['handover', 'created_by']]) await q.all(`update ${t} set ${k}=null where ${k}=$1`, [p.id])
+      for (const t of ['comments', 'reviews', 'users']) await q.all(`delete from ${t} where ${t == 'users' ? 'id' : 'user_id'}=$1`, [p.id])
+      if (!(await q.one(TOP))) fail(409, 'The club always needs a president or vice president who can sign in.')
+      await log(q, u, `Deleted ${p.name} from the crew`, 'person')
+    }); return c.json({ ok: true })
+  })
+  api.post('/profile/email', async c => {
+    const u = c.var.u, b = await body(c, z.strictObject({ email: Email, old: Pass, password: Pass })); if (await limited(db, 'pw:' + u.id, 8)) fail(429, 'Too many tries. Wait a minute.')
+    if (!check(b.old, (await db.one('select pass from users where id=$1', [u.id]))!.pass)) fail(403, 'Your current password is wrong.')
+    if (await db.one('select 1 from users where lower(email)=$1 and id<>$2', [b.email, u.id])) fail(409, 'Someone with this email is already in the crew.')
+    await db.all('update users set email=$2,pass=$3 where id=$1', [u.id, b.email, hash(b.password)]); await db.all('delete from sessions where user_id=$1 and token<>$2', [u.id, sha(getCookie(c, 'hwi')!)]); await log(db, u, 'Changed their sign-in email', 'person', u.id); return c.json({ ok: true })
+  })
+  api.post('/people/:id/link', async c => { const p = await target(c); if (!p.active) fail(409, 'Bring them back into the crew first.'); await log(db, c.var.u, `Made a new sign-in link for ${p.name}`, 'person', p.id); return c.json({ link: await invite(db, p.id) }) })
+
+  // ---------- club
+  api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); return c.json(await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)) })
+  const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000) })
+  api.post('/outbox', async c => { must(c.var.u, 'outbox.send'); const m = await mail(db, { ...await body(c, Letter), kind: 'message' }); await log(db, c.var.u, `Wrote a message: “${m.subject}”`, 'outbox', m.id); return c.json({ id: m.id }) })
+  api.patch('/outbox/:id', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
+  api.delete('/outbox/:id', async c => { must(c.var.u, 'outbox.send'); const m = need(await db.one('delete from outbox where id=$1 returning subject', [num(c)]), 'That message'); await log(db, c.var.u, `Deleted the message “${m.subject}”`, 'outbox'); return c.json({ ok: true }) })
+  api.post('/outbox/sent', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(500), sent: z.boolean() })); await db.all(`update outbox set status=$2,sent_at=case when $2='sent' then now() end where id=any($1::int[])`, [b.ids, b.sent ? 'sent' : 'waiting']); return c.json({ ok: true }) })
+  api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
+  api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
+  api.patch('/settings', async c => {
+    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12) }).partial())
+    for (const [k, v] of Object.entries(b)) { must(u, k == 'term' ? 'settings.manage' : 'recruit.decide'); await db.all('update settings set value=$2 where key=$1', [k, JSON.stringify(v)]) }
+    await log(db, u, b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })
+  })
+  const Caps = z.array(z.enum(Object.keys(CAPS) as [string, ...string[]]))
+  const ranks = z.number().int().min(2).max(5)
+  /** President and vice president can shape every role except their own two, which are always complete. */
+  const mayShape = (u: User, r: Row) => { must(u, 'settings.manage'); if (r.rank <= 1) fail(409, 'The president and vice president always have full control.'); if (!top(u) && (r.rank <= u.rank || above(u, r))) fail(403, 'You can only change roles below your own.') }
+  const mayGrant = (u: User, b: { caps?: string[]; all_teams?: boolean }) => { if (!top(u) && (b.all_teams && !u.all_teams || b.caps?.some(x => !can(u, x)))) fail(403, 'You can’t give out something you don’t have yourself.') }
+  api.post('/roles', async c => {
+    const u = c.var.u, b = await body(c, z.strictObject({ name: R(60), rank: ranks })); mayShape(u, { rank: b.rank, caps: [] })
+    const r = await insert(db, 'roles', { ...b, id: 'r' + code(8).toLowerCase(), all_teams: false, caps: ['club.view'] }); await log(db, u, `Added the ${b.name} role`, 'settings'); return c.json(r)
+  })
+  api.patch('/roles/:r', async c => {
+    const u = c.var.u, r = await role(c.req.param('r')); mayShape(u, r); const b = await body(c, z.strictObject({ name: R(60), rank: ranks, caps: Caps, all_teams: z.boolean() }).partial()); mayGrant(u, b); if (b.rank && !top(u) && b.rank <= u.rank) fail(403, 'You can only change roles below your own.')
+    for (const [k, v] of Object.entries(b)) await db.all(`update roles set ${k}=$2 where id=$1`, [r.id, pack(v)]); await log(db, u, `Changed what the ${b.name ?? r.name} role can do`, 'settings'); return c.json({ ok: true })
+  })
+  api.delete('/roles/:r', async c => {
+    const u = c.var.u, r = await role(c.req.param('r')); mayShape(u, r); if (r.id == 'member') fail(409, 'New people start with this role, so it has to stay.')
+    if (await db.one('select 1 from users where role=$1', [r.id])) fail(409, 'Someone still has this role. Give them another one first.')
+    await db.all('delete from roles where id=$1', [r.id]); await log(db, u, `Deleted the ${r.name} role`, 'settings'); return c.json({ ok: true })
+  })
+  const TeamIn = z.strictObject({ name: R(80), color: z.string().regex(/^#[0-9a-f]{6}$/i), ink: z.enum(['#ffffff', '#09090b']), active: z.boolean() })
+  api.post('/teams', async c => { must(c.var.u, 'settings.manage'); const b = await body(c, TeamIn); await insert(db, 'teams', { ...b, id: 't' + code(6).toLowerCase(), pos: 99 }); await log(db, c.var.u, `Added the ${b.name} team`, 'settings'); return c.json({ ok: true }) })
+  api.patch('/teams/:t', async c => { must(c.var.u, 'settings.manage'); const b = await body(c, TeamIn); need(await db.one('update teams set name=$2,color=$3,ink=$4,active=$5 where id=$1 returning id', [c.req.param('t'), b.name, b.color, b.ink, b.active])); await log(db, c.var.u, `Changed the ${b.name} team`, 'settings'); return c.json({ ok: true }) })
+  api.delete('/teams/:t', async c => {
+    const u = c.var.u, id = c.req.param('t'); must(u, 'settings.manage'); must(u, 'delete'); const t = need(await db.one('select * from teams where id=$1', [id]), 'That team')
+    await db.tx(async q => {
+      if (await q.one('select 1 from applicants where first_team=$1', [id])) fail(409, 'Some applications ask for this team. Switch it off instead, or delete those first.')
+      for (const [x, k] of [['users', 'team'], ['events', 'team'], ['meetings', 'team'], ['tasks', 'team'], ['posts', 'team'], ['money', 'team'], ['library', 'team'], ['handover', 'team'], ['applicants', 'second_team'], ['applicants', 'offer_team']]) await q.all(`update ${x} set ${k}=null where ${k}=$1`, [id])
+      await q.all('delete from teams where id=$1', [id]); await log(q, u, `Deleted the ${t.name} team`, 'settings')
+    }); return c.json({ ok: true })
+  })
+  api.all('*', () => fail(404, 'Not found.'))
+  app.route('/api', api)
+  return app
+}

@@ -1,0 +1,190 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { createApp, shell } from './app.ts'
+import { type Db } from './db.ts'
+import { openLocal } from './db-local.ts'
+import { connect, db as perRequest, withDb } from './db-pg.ts'
+
+// With TEST_DATABASE_URL set, this runs on a real Postgres with one connection per request, like production.
+const REAL = process.env.TEST_DATABASE_URL, PW = 'a'.repeat(43)
+
+let db: Db, app: ReturnType<typeof createApp>
+const jar: Record<string, string> = {}, ids: Record<string, number> = {}
+async function call(who: string | null, method: string, path: string, body?: unknown, head: Record<string, string> = {}) {
+  const send = async () => app.request('/api' + path, { method, headers: { 'x-hwi': '1', 'content-type': 'application/json', ...(who ? { cookie: jar[who] } : {}), ...head }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const r = REAL ? await withDb(REAL, send, () => {}) : await send()
+  const c = r.headers.get('set-cookie'), text = await r.text()
+  let data: any; try { data = JSON.parse(text) } catch { data = text }
+  return { s: r.status, d: data, cookie: c?.split(';')[0], raw: c }
+}
+async function join(key: string, role: string, team: string | null) {
+  const r = await call('pres', 'POST', '/people', { name: key, email: `${key}@example.com`, role, team, title: '' }); assert.equal(r.s, 200, JSON.stringify(r.d))
+  const a = await call(null, 'POST', '/public/invite/' + r.d.link.split('/').pop(), { password: PW }); assert.equal(a.s, 200)
+  jar[key] = a.cookie!; ids[key] = (await call(key, 'GET', '/me')).d.me.id
+}
+const soon = (h: number) => new Date(Date.now() + h * 36e5).toISOString()
+let n = 0
+async function openEvent(capacity: number, x: object = {}) {
+  const e = (await call('pres', 'POST', '/events', { title: 'Event ' + ++n, summary: 's', starts_at: soon(48), place: 'Hall', capacity, team: 'events', opens_at: soon(-1), closes_at: soon(24), ...x })).d
+  for (const to of ['proposed', 'approved', 'open']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
+  return e
+}
+const reg = (slug: string, emails: string[], team_name = '', idem = randomUUID(), answers = {}) => call(null, 'POST', `/public/events/${slug}/register`, { team_name, people: emails.map(e => ({ name: e, email: e + '@example.com' })), answers, idem })
+
+before(async () => {
+  db = REAL ? connect(REAL) : await openLocal(); app = createApp(REAL ? perRequest : db, { site: 'http://test', setupKey: 'KEY', ip: () => 'test' })
+  assert.equal((await createApp(db, { site: '', setupKey: '', ip: () => 'x' }).request('/api/public/setup', { method: 'POST', headers: { 'x-hwi': '1' }, body: JSON.stringify({ key: '', name: 'P', email: 'p@example.com', password: PW }) })).status, 403, 'an unset setup key never works')
+  assert.equal((await call(null, 'POST', '/public/setup', { key: 'bad', name: 'P', email: 'pres@example.com', password: PW })).s, 403)
+  const r = await call(null, 'POST', '/public/setup', { key: 'KEY', name: 'P', email: 'pres@example.com', password: PW }); assert.equal(r.s, 200); jar.pres = r.cookie!
+  assert.match(r.raw!, /HttpOnly/); assert.match(r.raw!, /SameSite=Lax/)
+  ids.pres = (await call('pres', 'GET', '/me')).d.me.id
+  await join('exec', 'executive', null); await join('design', 'lead', 'design'); await join('tech', 'lead', 'tech'); await join('mem', 'member', 'design'); await join('vol', 'volunteer', 'events')
+})
+after(() => db.close())
+
+test('nobody gets in without signing in, and forged requests are refused', async () => {
+  for (const p of ['/me', '/tasks', '/people', '/applicants', '/money', '/outbox']) assert.equal((await call(null, 'GET', p)).s, 401)
+  assert.equal((await call('pres', 'POST', '/posts', { title: 'x', body: '', team: null, pinned: false }, { 'x-hwi': '' })).s, 403)
+  assert.equal((await call(null, 'POST', '/public/setup', { key: 'KEY', name: 'X', email: 'x@example.com', password: PW })).s, 409)
+  assert.equal((await call(null, 'POST', '/public/demo', { id: 1 })).s, 404)
+  assert.equal((await call(null, 'POST', '/public/login', { email: 'pres@example.com', password: 'b'.repeat(43) })).s, 401)
+  assert.equal((await call(null, 'POST', '/public/login', { email: 'pres@example.com', password: PW })).s, 200)
+})
+test('repeated password guesses are slowed down', async () => {
+  let s = 0; for (let i = 0; i < 10; i++) s = (await call(null, 'POST', '/public/login', { email: 'guess@example.com', password: 'c'.repeat(43) })).s
+  assert.equal(s, 429)
+})
+test('150 people race for 40 seats: exactly 40 get one', async () => {
+  const e = await openEvent(40), r = await Promise.all(Array.from({ length: 150 }, (_, i) => reg(e.slug, ['race' + i])))
+  assert.equal(r.filter(x => x.d.status == 'confirmed').length, 40); assert.equal(r.filter(x => x.d.status == 'waitlisted').length, 110)
+  assert.equal((await db.one(`select coalesce(sum(size),0)::int n from entries where event_id=$1 and status='confirmed'`, [e.id]))!.n, 40)
+})
+test('a repeated click returns the same ticket, and one email gets one seat', async () => {
+  const e = await openEvent(10), k = randomUUID(), [a, b] = await Promise.all([reg(e.slug, ['twice'], '', k), reg(e.slug, ['twice'], '', k)])
+  assert.deepEqual(a.d, b.d); assert.equal((await reg(e.slug, ['TWICE'])).s, 409)
+  const many = await Promise.all(Array.from({ length: 8 }, () => reg(e.slug, ['same']))); assert.equal(many.filter(x => x.s == 200).length, 1)
+})
+test('the waiting list moves in order and teams stay together', async () => {
+  const e = await openEvent(4, { team_min: 1, team_max: 4 })
+  const a = await reg(e.slug, ['a1', 'a2'], 'A'), b = await reg(e.slug, ['b1', 'b2', 'b3'], 'B'), c = await reg(e.slug, ['c1'], 'C')
+  assert.deepEqual([a.d.status, b.d.status, c.d.status], ['confirmed', 'waitlisted', 'waitlisted'])
+  const st = async (r: any) => (await call(null, 'GET', '/public/ticket/' + r.d.tickets[0].code)).d.status
+  assert.equal((await call(null, 'POST', `/public/ticket/${a.d.tickets[1].code}/cancel`)).s, 200)
+  assert.equal(await st(b), 'confirmed'); assert.equal(await st(c), 'waitlisted')
+  assert.equal((await call('pres', 'PATCH', `/events/${e.id}`, { capacity: 3 })).s, 409)
+  assert.equal((await call('pres', 'PATCH', `/events/${e.id}`, { capacity: 5 })).s, 200); assert.equal(await st(c), 'confirmed')
+})
+test('registration rules are checked on the server', async () => {
+  const early = await openEvent(5, { opens_at: soon(1) }), late = await openEvent(5, { opens_at: soon(-3), closes_at: soon(-1) })
+  assert.equal((await reg(early.slug, ['z'])).s, 409); assert.equal((await reg(late.slug, ['z'])).s, 409)
+  const q = await openEvent(5, { questions: [{ label: 'Food', type: 'choice', options: ['Veg'], required: true }] })
+  assert.equal((await reg(q.slug, ['z'])).s, 400); assert.equal((await reg(q.slug, ['z'], '', randomUUID(), { Food: 'Cake' })).s, 400); assert.equal((await reg(q.slug, ['z'], '', randomUUID(), { Food: 'Veg' })).s, 200)
+  assert.equal((await reg(q.slug, ['y1', 'y2'])).s, 400)
+  const draft = (await call('pres', 'POST', '/events', { title: 'Secret', team: 'events' })).d; assert.equal((await call(null, 'GET', '/public/events/' + draft.slug)).s, 404)
+})
+test('a ticket works once, at the right event, for assigned crew only', async () => {
+  const e = await openEvent(1), f = await openEvent(3), r = await reg(e.slug, ['door']), w = await reg(e.slug, ['waits']), k = r.d.tickets[0].code
+  assert.equal((await call('vol', 'POST', `/events/${e.id}/checkin`, { code: k })).s, 403); assert.equal((await call('vol', 'GET', `/events/${e.id}`)).s, 403)
+  assert.equal((await call('pres', 'PUT', `/events/${e.id}/crew`, [{ user_id: ids.vol, job: 'Door' }])).s, 200)
+  const both = await Promise.all([1, 2, 3].map(() => call('vol', 'POST', `/events/${e.id}/checkin`, { code: 'http://test/t/' + k }))); assert.equal(both.filter(x => x.d.ok).length, 1)
+  assert.equal((await call('vol', 'POST', `/events/${e.id}/checkin`, { code: w.d.tickets[0].code })).d.ok, false); assert.equal((await call('pres', 'POST', `/events/${f.id}/checkin`, { code: k })).d.ok, false)
+  assert.equal((await call('vol', 'GET', `/events/${e.id}/entries`)).s, 403); assert.equal((await call('vol', 'GET', `/events/${e.id}/export.csv`)).s, 403)
+  assert.ok(!JSON.stringify((await call('vol', 'GET', `/events/${e.id}/door?q=door`)).d).includes('@example.com'), 'the desk never sees emails')
+  assert.equal((await call(null, 'POST', `/public/ticket/${w.d.tickets[0].code}/feedback`, { rating: 5, good: '', better: '' })).s, 409); assert.equal((await call(null, 'POST', `/public/ticket/${k}/cancel`)).s, 409)
+  assert.equal((await call('exec', 'POST', `/events/${e.id}/certificates`)).s, 409)
+  for (const to of ['live', 'done']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
+  assert.equal((await call('exec', 'POST', `/events/${e.id}/certificates`)).d.issued, 1); assert.equal((await call('exec', 'POST', `/events/${e.id}/certificates`)).d.issued, 0)
+  const x = (await call('pres', 'GET', `/events/${e.id}/report`)).d.certificates[0]; assert.equal((await call(null, 'GET', '/public/verify/' + x.code)).d.name, 'door')
+})
+test('the exported list can’t run formulas', async () => {
+  const e = await openEvent(3); await call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [{ name: '=1+1', email: 'f@example.com' }], answers: {}, idem: randomUUID() })
+  assert.ok((await call('pres', 'GET', `/events/${e.id}/export.csv`)).d.includes(`"'=1+1"`))
+})
+test('leads stay inside their own team; members can’t approve', async () => {
+  const e = (await call('design', 'POST', '/events', { title: 'Design day', team: 'design' })).d
+  assert.equal((await call('tech', 'PATCH', `/events/${e.id}`, { title: 'Mine' })).s, 403); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'proposed' })).s, 200); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'approved' })).s, 403)
+  assert.equal((await call('design', 'POST', '/posts', { title: 'x', body: '', team: null, pinned: false })).s, 403); assert.equal((await call('mem', 'POST', '/posts', { title: 'x', body: '', team: 'design', pinned: false })).s, 403)
+  const t = (await call('design', 'POST', '/tasks', { title: 'Poster', team: 'design', assignee: ids.mem })).d; assert.equal((await call('tech', 'PATCH', `/tasks/${t.id}`, { status: 'done' })).s, 403)
+  assert.equal((await call('mem', 'PATCH', `/tasks/${t.id}`, { status: 'review' })).s, 200); assert.equal((await call('mem', 'PATCH', `/tasks/${t.id}`, { assignee: ids.pres })).s, 403); assert.equal((await call('vol', 'GET', `/tasks/${t.id}`)).s, 403)
+})
+test('nobody can climb above their own role or lock the club out', async () => {
+  assert.equal((await call('exec', 'POST', '/people', { name: 'x', email: 'x@example.com', role: 'president', team: null, title: '' })).s, 403)
+  assert.equal((await call('exec', 'PATCH', `/people/${ids.exec}`, { role: 'vice' })).s, 403); assert.equal((await call('exec', 'POST', `/people/${ids.pres}/link`)).s, 403)
+  assert.equal((await call('mem', 'PATCH', `/people/${ids.mem}`, { role: 'lead' })).s, 403); assert.equal((await call('exec', 'PATCH', '/roles/member', { caps: ['delete'] })).s, 403, 'you can’t give out what you don’t have'); assert.equal((await call('design', 'PATCH', '/roles/member', { caps: [] })).s, 403)
+  assert.equal((await call('pres', 'PATCH', `/people/${ids.pres}`, { active: false })).s, 409); assert.equal((await call('pres', 'PATCH', '/roles/president', { caps: [] })).s, 409)
+  assert.ok(!('email' in (await call('mem', 'GET', '/people')).d.find((p: any) => p.id == ids.pres)))
+})
+test('money needs a second person', async () => {
+  const m = (await call('pres', 'POST', '/money', { kind: 'budget', title: 'Food', amount: 500, note: '', receipt: '', team: null, event_id: null })).d
+  const x = (await call('exec', 'POST', '/money', { kind: 'budget', title: 'Mine', amount: 5, note: '', receipt: '', team: null, event_id: null })).d
+  assert.equal((await call('exec', 'POST', `/money/${x.id}/decide`, { to: 'approved', decision: '' })).s, 403); assert.equal((await call('exec', 'DELETE', `/money/${x.id}`)).s, 200); assert.equal((await call('design', 'POST', `/money/${m.id}/decide`, { to: 'approved', decision: '' })).s, 403)
+  assert.equal((await call('exec', 'POST', `/money/${m.id}/decide`, { to: 'paid', decision: '' })).s, 200, 'executives can skip a step on someone else’s request'); assert.equal((await call('exec', 'POST', `/money/${m.id}/decide`, { to: 'approved', decision: '' })).s, 200)
+  assert.ok(!(await call('mem', 'GET', '/money')).d.some((x: any) => x.id == m.id))
+  assert.equal((await call('mem', 'POST', '/money', { kind: 'expense', title: 'x', amount: 5, note: '', receipt: 'javascript:alert(1)', team: 'design', event_id: null })).s, 400)
+})
+test('recruiting: closed by default, private to the right team, ends in an invitation', async () => {
+  const a = { name: 'App', email: 'app@example.com', year: '1', course: 'c', first_team: 'design', second_team: null, answers: { 'Why do you want to join?': 'why' }, consent: true }
+  assert.equal((await call(null, 'POST', '/public/apply', a)).s, 409); assert.equal((await call('design', 'PATCH', '/settings', { recruiting: true })).s, 403); assert.equal((await call('pres', 'PATCH', '/settings', { recruiting: true })).s, 200)
+  assert.equal((await call(null, 'POST', '/public/apply', { ...a, consent: false })).s, 400); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 200); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 409)
+  const id = (await call('design', 'GET', '/applicants')).d[0].id; assert.equal((await call('tech', 'GET', '/applicants')).d.length, 0); assert.equal((await call('tech', 'GET', `/applicants/${id}`)).s, 404); assert.equal((await call('mem', 'GET', `/applicants/${id}`)).s, 404)
+  const mv = (w: string, to: string, x = {}) => call(w, 'POST', `/applicants/${id}/move`, { to, ...x })
+  await mv('design', 'shortlisted'); assert.equal((await mv('design', 'interview')).s, 400); assert.equal((await mv('design', 'interview', { interview_at: soon(24), interviewer: ids.mem })).s, 200)
+  assert.equal((await call('mem', 'GET', `/applicants/${id}`)).s, 200); assert.equal((await mv('mem', 'rejected')).s, 403)
+  await call('mem', 'PUT', `/applicants/${id}/review`, { scores: { Curiosity: 5 }, note: 'good' }); const seen = (await call('design', 'GET', `/applicants/${id}`)).d; assert.equal(seen.hidden, 1); assert.equal(seen.reviews.length, 0)
+  assert.equal((await mv('design', 'proposed', { offer_team: 'design', offer_title: 'Posters' })).s, 200); assert.equal((await mv('design', 'selected')).s, 403); assert.equal((await mv('pres', 'selected')).s, 200)
+  const m = (await call('pres', 'GET', '/outbox')).d.find((x: any) => x.subject.startsWith('Welcome')), link = m.body.match(/invite\/(\S+)/)[1]
+  assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 200); assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 404); assert.equal((await call('design', 'GET', '/outbox')).s, 403)
+})
+test('leaving the crew ends the session', async () => {
+  await join('bye', 'member', 'tech'); assert.equal((await call('pres', 'PATCH', `/people/${ids.bye}`, { active: false })).s, 200); assert.equal((await call('bye', 'GET', '/me')).s, 401)
+})
+
+test('the homepage sees only what is public, and a shared event link names the event safely', async () => {
+  assert.equal((await call(null, 'GET', '/public/now')).s, 200)
+  const hidden = (await call('pres', 'POST', '/events', { title: 'Secret plan', summary: 's', starts_at: soon(1), place: 'Hall', capacity: 5, team: 'events' })).d
+  const e = await openEvent(5, { title: 'A <b>"bold"</b> night', starts_at: soon(30) })
+  const d = (await call(null, 'GET', '/public/now')).d; assert.equal(d.event.slug, e.slug); assert.equal(d.event.seats_left, 5)
+  assert.deepEqual(Object.keys(d.event).filter(k => /_by|lead|id$/.test(k)), [])
+  const page = (p: string) => shell(db, '<title>HWI SIST</title>', p, 'https://hwi.test'), h = await page('/e/' + e.slug)
+  assert.ok(h.includes('&#60;b&#62;') && !h.includes('<b>') && h.includes('https://hwi.test/og.png'))
+  assert.ok(!(await page('/e/' + hidden.slug)).includes('Secret')); assert.equal(await page('/app/people'), '<title>HWI SIST</title>')
+})
+test('president and vice president can move, change and delete anything', async () => {
+  await join('vp', 'vice', null)
+  const ok = async (m: string, p: string, b?: unknown) => { const r = await call('vp', m, p, b); assert.equal(r.s, 200, `${m} ${p}: ${JSON.stringify(r.d)}`); return r.d }
+  // money: their own request, any order, and back again
+  const m = await ok('POST', '/money', { kind: 'budget', title: 'Own', amount: 500, note: '', receipt: '', team: null, event_id: null })
+  await ok('POST', `/money/${m.id}/decide`, { to: 'paid', decision: '' }); await ok('PATCH', `/money/${m.id}`, { amount: 700 }); await ok('POST', `/money/${m.id}/decide`, { to: 'pending', decision: '' })
+  assert.equal((await call('mem', 'PATCH', `/money/${m.id}`, { amount: 1 })).s, 403); assert.equal((await call('exec', 'DELETE', `/money/${m.id}`)).s, 404)
+  await ok('DELETE', `/money/${m.id}`)
+  // events: a seat past the limit, any stage, then gone with everything in it
+  const e = await openEvent(1); await reg(e.slug, ['va']); const w = (await reg(e.slug, ['vb'])).d; assert.equal(w.status, 'waitlisted')
+  const second = (await ok('GET', `/events/${e.id}/entries`)).find((n: any) => n.status == 'waitlisted')
+  assert.equal((await call('design', 'POST', `/events/${e.id}/entries/${second.id}/seat`)).s, 403); await ok('POST', `/events/${e.id}/entries/${second.id}/seat`); assert.equal((await ok('GET', `/events/${e.id}`)).seats, 2)
+  await ok('PATCH', `/events/${e.id}/attendees/${second.people[0].id}`, { name: 'Fixed', email: 'vb@example.com' })
+  await ok('POST', `/events/${e.id}/checkin`, { code: w.tickets[0].code }); await ok('POST', `/events/${e.id}/move`, { to: 'done' }); await ok('POST', `/events/${e.id}/certificates`)
+  await call(null, 'POST', `/public/ticket/${w.tickets[0].code}/feedback`, { rating: 4, good: '', better: '' }); await ok('POST', '/tasks', { title: 'Tied', event_id: e.id })
+  await ok('POST', `/events/${e.id}/move`, { to: 'draft' }); assert.equal((await call('exec', 'DELETE', `/events/${e.id}`)).s, 403); await ok('DELETE', `/events/${e.id}`); assert.equal((await call('vp', 'GET', `/events/${e.id}`)).s, 404)
+  // people: a new email needs a new link, and a deleted person's work stays
+  await join('gone', 'member', 'design'); const t = await ok('POST', '/tasks', { title: 'Left behind', assignee: ids.gone }); await call('gone', 'POST', `/tasks/${t.id}/comments`, { body: 'hi' })
+  const moved = await ok('PATCH', `/people/${ids.gone}`, { email: 'new@example.com' }); assert.ok(moved.link); assert.equal((await call('gone', 'GET', '/me')).s, 401)
+  assert.equal((await call('exec', 'DELETE', `/people/${ids.gone}`)).s, 403); await ok('DELETE', `/people/${ids.gone}`); assert.equal((await ok('GET', `/tasks/${t.id}`)).assignee, null)
+  await ok('PATCH', `/people/${ids.pres}`, { title: 'President' }); assert.equal((await call('vp', 'DELETE', `/people/${ids.vp}`)).s, 409)
+  assert.equal((await call('vp', 'PATCH', '/roles/president', { caps: [] })).s, 409)
+  // roles and teams
+  const r = await ok('POST', '/roles', { name: 'Adviser', rank: 2 }); await ok('PATCH', `/roles/${r.id}`, { caps: ['club.view', 'delete'], all_teams: true })
+  assert.equal((await call('exec', 'PATCH', `/people/${ids.exec}`, { role: r.id })).s, 403, 'an executive can’t pick up a permission they lack')
+  await join('adv', r.id, null); assert.equal((await call('exec', 'POST', `/people/${ids.adv}/link`)).s, 403); assert.equal((await call('vp', 'DELETE', `/roles/${r.id}`)).s, 409)
+  await ok('PATCH', `/people/${ids.adv}`, { role: 'member' }); await ok('DELETE', `/roles/${r.id}`)
+  await ok('POST', '/teams', { name: 'Short lived', color: '#111111', ink: '#ffffff', active: true }); const tm = (await ok('GET', '/me')).teams.find((x: any) => x.name == 'Short lived')
+  await ok('PATCH', `/people/${ids.adv}`, { team: tm.id }); await ok('DELETE', `/teams/${tm.id}`)
+  // applications and messages
+  await ok('PATCH', '/settings', { recruiting: true }); assert.equal((await call(null, 'POST', '/public/apply', { name: 'Ann', email: 'ann@example.com', year: '1st year', course: 'x', first_team: 'tech', second_team: null, consent: true, answers: { 'Why do you want to join?': 'y' } })).s, 200)
+  const a = (await ok('GET', '/applicants')).find((x: any) => x.name == 'Ann'); assert.equal((await call('vp', 'POST', `/applicants/${a.id}/move`, { to: 'selected' })).s, 400)
+  await ok('PATCH', `/applicants/${a.id}`, { course: 'CSE' }); await ok('POST', `/applicants/${a.id}/move`, { to: 'proposed', offer_team: 'tech' }); await ok('POST', `/applicants/${a.id}/move`, { to: 'new' }); await ok('DELETE', `/applicants/${a.id}`)
+  const l = await ok('POST', '/outbox', { name: '', email: 'x@example.com', subject: 'Hi', body: 'There' }); await ok('PATCH', `/outbox/${l.id}`, { subject: 'Hello' }); await ok('DELETE', `/outbox/${l.id}`)
+  // their own email, with their password
+  assert.equal((await call('vp', 'POST', '/profile/email', { email: 'vp2@example.com', old: 'b'.repeat(43), password: PW })).s, 403); await ok('POST', '/profile/email', { email: 'vp2@example.com', old: PW, password: PW })
+  assert.equal((await call(null, 'POST', '/public/login', { email: 'vp2@example.com', password: PW })).s, 200)
+})

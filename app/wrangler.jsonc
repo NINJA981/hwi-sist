@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "hwi-sist",
+  "main": "server/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  // Run next to the database (Singapore), because each page asks it several questions.
+  "placement": { "region": "aws:ap-southeast-1" },
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "784a616396144240aa87fc3583b69e41" }],
+  "observability": { "enabled": true },
+  "vars": { "SITE_URL": "https://hwi-sist.saicharan312008.workers.dev", "TURNSTILE_SITE": "0x4AAAAAAG7ikMmd2uzFM-I0" }
+}
