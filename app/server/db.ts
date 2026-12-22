@@ -38,6 +38,12 @@ const ROLES: [string, string, number, boolean, string[]][] = [
   ['vice', 'Vice President', 1, true, all],
   ['executive', 'Executive team', 2, true, all.filter(c => c != 'delete')],
   ['lead', 'Department lead', 3, false, lead],
+  // One lead role per department. Each only adds what that team needs on top of a department lead.
+  ['lead-content', 'Content lead', 3, false, [...lead, 'outbox.send']],
+  ['lead-design', 'Design lead', 3, false, lead],
+  ['lead-tech', 'Technical lead', 3, false, lead],
+  ['lead-events', 'Events lead', 3, false, [...lead, 'certificates.issue']],
+  ['lead-pr', 'PR & Sponsorship lead', 3, false, [...lead, 'sponsors.manage']],
   ['member', 'Member', 4, false, ['club.view', 'events.propose', 'money.request', 'library.write']],
   ['volunteer', 'Event volunteer', 5, false, []],
 ]

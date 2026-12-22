@@ -1,5 +1,9 @@
 @font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:swap}
 :root{color-scheme:light;--y:#fac800;--k:#09090b;--c0:#2747f5;--c1:#dc2a12;--c2:#007d52;--c3:#7a2ff0;--c4:#ff7ab8;--c5:#09090b;--an:Anybody,"Arial Black",sans-serif;--tn:"Times New Roman",Tinos,serif}
+/* scrollbar: brand yellow on black. Firefox only takes colours, so it gets the fallback. */
+::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:#09090b}
+::-webkit-scrollbar-thumb{background:#fac800;border:3px solid #09090b;border-radius:99px;min-height:48px}::-webkit-scrollbar-thumb:hover{background:#ffdb4d;border-width:2px}
+@supports not selector(::-webkit-scrollbar){html{scrollbar-color:#fac800 #09090b}}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:auto}
 body{margin:0;background:#fff;color:var(--k);font:17px/1.55 "Hanken Grotesk",Arial,sans-serif;overflow-x:clip}
