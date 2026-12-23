@@ -1,5 +1,7 @@
-@font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:swap}
-:root{color-scheme:light;--y:#fac800;--k:#09090b;--g:#5c5c66;--l:#dcdce2;--f:#f4f4f6;--red:#c01f08;--an:Anybody,"Arial Black",sans-serif;--ease:cubic-bezier(.16,1,.3,1)}
+@font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:block}
+/* holds the headline's space at the right width until Anybody arrives, so nothing jumps */
+@font-face{font-family:"Anybody space";src:local("Arial Bold"),local("Roboto Bold"),local("Roboto"),local("Helvetica Neue Bold");size-adjust:148%}
+:root{color-scheme:light;--y:#fac800;--k:#09090b;--g:#5c5c66;--l:#dcdce2;--f:#f4f4f6;--red:#c01f08;--an:Anybody,"Anybody space","Arial Black",sans-serif;--ease:cubic-bezier(.16,1,.3,1)}
 /* scrollbar: the track is the section behind it, the thumb is that section's text colour. Firefox only takes colours. */
 @property --sb{syntax:"<color>";inherits:true;initial-value:#fff}@property --st{syntax:"<color>";inherits:true;initial-value:#09090b}
 html{transition:--sb .35s,--st .35s}
@@ -68,3 +70,4 @@ main>.lead,main>.hint,section>p+.scroll{margin-bottom:30px}.post>div>h3{margin-t
 @media(max-width:760px){.pub .bar nav a,summary{min-height:44px}.bar .logo{padding:13px 0}summary{padding:10px 0;margin-bottom:6px}.link,.facts .link{padding:11px 0;margin-block:-5px}.score{gap:22px 14px}.score .ring{width:48px;height:48px;flex:none}.score li{gap:12px;min-width:0}.score b{font-size:17px;overflow-wrap:anywhere}}
 @media(max-width:400px){.pub .bar nav a{padding:0 6px}}
 @media(max-width:340px){.pub .bar{padding-inline:10px;gap:4px}.pub .bar nav{gap:0}.pub .bar nav a{padding:0 5px;font-size:15px}.logo{flex:none}}
+.photo{display:flex;align-items:center;gap:20px;margin:0 0 26px}.photo img,.photo>span{width:112px;height:112px;flex:none;border-radius:50%;object-fit:cover;background:var(--y);display:grid;place-items:center;font:900 52px/1 var(--an)}.photo>div{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.photo .hint{flex-basis:100%}.photo input{position:absolute;opacity:0;width:1px;height:1px}.photo label{position:relative}.photo label:focus-within{outline:3px solid var(--k);outline-offset:2px}

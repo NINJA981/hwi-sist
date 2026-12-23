@@ -2,7 +2,7 @@ import { serve } from '@hono/node-server'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { serveStatic } from '@hono/node-server/serve-static'
 import { readFile } from 'node:fs/promises'
-import { createApp, headers, shell, teamData } from './app.ts'
+import { createApp, headers, shell } from './app.ts'
 import { code } from './auth.ts'
 import { openLocal } from './db-local.ts'
 
@@ -15,11 +15,6 @@ const ts = process.env.TURNSTILE_SITE && process.env.TURNSTILE_SECRET ? { site: 
 const app = createApp(db, { site, setupKey, demo, turnstile: ts, ip: c => getConnInfo(c).remote.address ?? '?' })
 
 app.use('*', headers)
-app.get('/team-data.js', async c => {
-  const base = await readFile('../prototype/team-data.js', 'utf8')
-  c.header('Content-Type', 'text/javascript; charset=utf-8')
-  return c.body(demo ? base : await teamData(db, base))
-})
 app.use('/app-assets/*', serveStatic({ root: './dist' }))
 const page = async (c: any) => c.html(await shell(db, await readFile('dist/index.html', 'utf8'), c.req.path, site))
 for (const p of ['/app', '/app/*', '/e', '/e/*', '/t/*', '/apply', '/verify/*']) app.get(p, page)

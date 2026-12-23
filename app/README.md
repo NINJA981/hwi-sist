@@ -22,7 +22,7 @@ Live at https://hwi-sist.saicharan312008.workers.dev (Worker `hwi-sist`, Neon pr
 - **Private files (git-ignored):** `.env.production` has the direct database address for `migrate` and `backup`. `.env.secrets` has the setup key and the Turnstile secret.
 - **Who can do what:** president and vice president always have full control. Executives have everything except deleting for good, and can't decide their own money requests. Every other role is set in Club, Settings. The server keeps two limits: someone must always be able to sign in as president or vice president, and the history log can't be edited.
 - **First account:** open `/app`, use the setup key and pick president or vice president. Then `pnpm exec wrangler secret delete SETUP_KEY`.
-- **Database changes:** `node --env-file=.env.production server/migrate.ts`. It only adds new tables, it does not change existing ones.
+- **Database changes:** `node --env-file=.env.production server/migrate.ts`. It only adds new tables and columns. Run it **before** publishing a version that needs them.
 - **New address:** change `SITE_URL` in `wrangler.jsonc`, add the address to the Turnstile widget, then publish.
 
 Every request makes its own database client. Cloudflare Hyperdrive (`hwi-sist-db`) shares about 10 real connections between them, with query caching off. Without it, 200 people registering at once ran the free Neon server out of memory. Free plan: 100,000 database queries a day.

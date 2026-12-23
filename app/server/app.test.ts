@@ -188,3 +188,16 @@ test('president and vice president can move, change and delete anything', async 
   assert.equal((await call('vp', 'POST', '/profile/email', { email: 'vp2@example.com', old: 'b'.repeat(43), password: PW })).s, 403); await ok('POST', '/profile/email', { email: 'vp2@example.com', old: PW, password: PW })
   assert.equal((await call(null, 'POST', '/public/login', { email: 'vp2@example.com', password: PW })).s, 200)
 })
+test('a crew profile and its photo are public only while that person says so', async () => {
+  const pic = '/9j/' + 'A'.repeat(400), me = { name: 'mem', bio: 'Hi', late: 'awake', ask: 'fonts', link: '', publish: false }, crew = async () => (await call(null, 'GET', '/public/crew')).d as any[]
+  assert.equal((await call(null, 'PUT', '/profile/photo', { data: pic })).s, 401)
+  for (const data of ['iVBORw0KGgo=', '/9j/<script>', '/9j/' + 'A'.repeat(195_000)]) assert.equal((await call('mem', 'PUT', '/profile/photo', { data })).s, 400)
+  assert.equal((await call('mem', 'PUT', '/profile/photo', { data: pic })).s, 200); assert.equal((await call('mem', 'PATCH', '/profile', me)).s, 200)
+  const v = (await call('mem', 'GET', '/me')).d.me.photo; assert.ok(v.length >= 16)
+  assert.deepEqual(await crew(), []); assert.equal((await call(null, 'GET', '/public/photo/' + v)).s, 404, 'a private photo has no public address')
+  await call('mem', 'PATCH', '/profile', { ...me, publish: true })
+  const [p] = await crew(); assert.deepEqual(Object.keys(p).sort(), ['ask', 'bio', 'late', 'link', 'name', 'photo', 'team', 'title']); assert.equal(p.late, 'awake')
+  const r = REAL ? null : await app.request('/api/public/photo/' + v); if (r) { assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.equal((await r.arrayBuffer()).byteLength, 303) }
+  assert.equal((await call('design', 'DELETE', `/people/${ids.mem}/photo`)).s, 403); assert.equal((await call('pres', 'DELETE', `/people/${ids.mem}/photo`)).s, 200)
+  assert.equal((await crew())[0].photo, ''); assert.equal((await call(null, 'GET', '/public/photo/' + v)).s, 404); await call('mem', 'PATCH', '/profile', me)
+})

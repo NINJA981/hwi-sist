@@ -173,7 +173,8 @@ const tr={v:-290};gsap.to(tr,{v:-65,ease:'none',onUpdate:()=>$('.hold circle').s
 document.fonts.ready.then(async()=>{ScrollTrigger.refresh();const fr=()=>new Promise(r=>requestAnimationFrame(r)),top=()=>scrollY<4&&!document.hidden;
  if(top()&&tl){warm=1;for(const t of [4.4,4.8,5.6,5.9,6.05,6.3,7.4,7.8,8.7,9.4,9.95,10.3,10.95,11.3,11.9,12.2,12.8,13.1,13.75,14.1,14.6,15.1,15.6,16.4,18.4,19.1,19.3,20.5,21.1,21.7,22.7,23.6]){if(!top()||!tl)break;tl.time(t);await fr();await fr()}
   if(tl)tl.progress(tl.scrollTrigger.progress);warm=0}
- $('.cover').remove()});
+ // put the opening scene back and let it reach the screen before the cover comes off
+ seen='';render();await fr();await fr();$('.cover').remove()});
 addEventListener('hwi:nav',()=>{lastY=-1});ScrollTrigger.addEventListener('refresh',measure);measure();
 window.__go=t=>{const s=$('#story');scrollTo(0,t/END*(s.offsetHeight-innerHeight))};
 }

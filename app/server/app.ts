@@ -5,7 +5,7 @@ import * as z from 'zod'
 import { CAPS, type Db, type Q, type Row } from './db.ts'
 import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
 
-type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; link: string; publish: boolean; term: string; all_teams: boolean; caps: string[] }
+type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; late: string; ask: string; photo: string | null; link: string; publish: boolean; term: string; all_teams: boolean; caps: string[] }
 type Env = { Variables: { u: User } }
 type C = Context<Env>
 export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string } }
@@ -96,15 +96,12 @@ const STAGES: Record<string, string[]> = {
 
 export const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
-/** The public team page reads this. A profile is added only after that person switches it on. */
-export async function teamData(q: Q, base: string) {
-  const who = await q.all('select name,title,team,bio,link from users where publish and active')
-  return `${base}\nfor(const u of ${JSON.stringify(who).replaceAll('<', '\\u003c')}){const p=PEOPLE.find(p=>p.role===u.title&&(p.team||null)===u.team);if(p)Object.assign(p,{name:u.name,published:true,words:u.bio,links:u.link?[['Link',u.link]]:[]})}`
-}
-
+const jpeg = (c: Context, p: Row | undefined | null, cache: string) => c.body(Uint8Array.from(atob(need(p, 'That photo').data), x => x.charCodeAt(0)), 200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': cache })
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 /** WhatsApp and friends don't run our code, so a shared event link needs its name and date in the page itself. */
 export async function shell(q: Q, html: string, path: string, site: string) {
+  // the public pages are yellow from the first moment, not white until the code arrives
+  if (/^\/(e|apply|t|verify)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
   const m = /^\/(e|apply)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
   const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
   const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : 'Join the HWI SIST crew'
@@ -124,6 +121,9 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ error: 'Something broke on our side. Try again in a minute.' }, 500)
   })
   const TOP = `select 1 from users u join roles r on r.id=u.role where u.active and r.rank<=1${o.demo ? '' : ' and u.pass is not null'}` // sample people have no passwords
+  // The public team page reads these two. A person is here only after they switch their own profile on.
+  app.get('/api/public/crew', async c => { const who = await db.all('select u.name,u.title,u.team,u.bio,u.late,u.ask,u.link,p.v from users u left join photos p on p.user_id=u.id where u.publish and u.active'); c.header('Cache-Control', 'public, max-age=60'); return c.json(who.map(({ v, ...u }) => ({ ...u, photo: v ? '/api/public/photo/' + v : '' }))) })
+  app.get('/api/public/photo/:v', async c => jpeg(c, await db.one('select p.data from photos p join users u on u.id=p.user_id where p.v=$1 and u.publish and u.active', [c.req.param('v')]), 'public, max-age=3600'))
   const api = new Hono<Env>()
   const ip = o.ip
   // A custom header can't be sent by another site's form, which is what stops forged requests.
@@ -255,7 +255,7 @@ export function createApp(db: Db, o: Opts) {
   // ---------- signed in
   api.use('*', async (c, next) => {
     const t = getCookie(c, 'hwi')
-    const u = t && await db.one(`select u.id,u.name,u.email,u.role,u.team,u.title,u.bio,u.link,u.publish,u.term,r.rank,r.all_teams,r.caps from sessions s join users u on u.id=s.user_id join roles r on r.id=u.role where s.token=$1 and s.expires_at>now() and u.active`, [sha(t)])
+    const u = t && await db.one(`select u.id,u.name,u.email,u.role,u.team,u.title,u.bio,u.late,u.ask,(select v from photos where user_id=u.id) photo,u.link,u.publish,u.term,r.rank,r.all_teams,r.caps from sessions s join users u on u.id=s.user_id join roles r on r.id=u.role where s.token=$1 and s.expires_at>now() and u.active`, [sha(t)])
     if (!u) fail(401, 'Sign in to continue.')
     c.set('u', u as User); await next()
   })
@@ -570,8 +570,12 @@ export function createApp(db: Db, o: Opts) {
   /** Is this role beyond you? Yes if it's senior, or if it holds a permission you don't: otherwise you could hand it to yourself. */
   const above = (u: User, r: Row) => !top(u) && (r.rank < u.rank || r.all_teams && !u.all_teams || r.caps.some((x: string) => !can(u, x)))
   const invite = async (q: Q, id: number) => { const t = token(); await q.all('delete from invites where user_id=$1', [id]); await q.all(`insert into invites values($1,$2,now()+interval '7 days')`, [sha(t), id]); return `${o.site}/app/invite/${t}` }
-  api.get('/people', async c => { const u = club(c), boss = can(u, 'people.manage'); return c.json((await db.all(`select u.id,u.name,u.email,u.role,r.name role_name,r.rank,r.caps,r.all_teams,u.team,u.title,u.active,u.term,u.bio,u.link,u.publish,u.pass is null pending,(select count(*)::int from tasks t where t.assignee=u.id and status='done') finished,(select count(*)::int from event_crew c where c.user_id=u.id) events from users u join roles r on r.id=u.role where u.active or $1 order by u.active desc,r.rank,u.name`, [boss])).map(({ caps, all_teams, ...p }) => ({ ...p, email: boss || p.id === u.id ? p.email : undefined, manage: boss && !above(u, { rank: p.rank, caps, all_teams }) }))) })
-  api.patch('/profile', async c => { const b = await body(c, z.strictObject({ name: R(100), bio: S(1000), link: Link, publish: z.boolean() })); await update(db, 'users', c.var.u.id, b); return c.json({ ok: true }) })
+  api.get('/people', async c => { const u = club(c), boss = can(u, 'people.manage'); return c.json((await db.all(`select u.id,u.name,u.email,u.role,r.name role_name,r.rank,r.caps,r.all_teams,u.team,u.title,u.active,u.term,u.bio,u.late,u.ask,(select v from photos where user_id=u.id) photo,u.link,u.publish,u.pass is null pending,(select count(*)::int from tasks t where t.assignee=u.id and status='done') finished,(select count(*)::int from event_crew c where c.user_id=u.id) events from users u join roles r on r.id=u.role where u.active or $1 order by u.active desc,r.rank,u.name`, [boss])).map(({ caps, all_teams, ...p }) => ({ ...p, email: boss || p.id === u.id ? p.email : undefined, manage: boss && !above(u, { rank: p.rank, caps, all_teams }) }))) })
+  // The browser crops and shrinks the picture first, which also drops the hidden details phones add, like where it was taken.
+  api.put('/profile/photo', async c => { const b = await body(c, z.strictObject({ data: z.string().max(190_000, 'That photo is too big.').regex(/^\/9j\/[A-Za-z0-9+/]+={0,2}$/, 'That isn’t a photo we can use.') })); await db.all('insert into photos(user_id,v,data) values($1,$2,$3) on conflict(user_id) do update set v=excluded.v,data=excluded.data', [c.var.u.id, code(20), b.data]); return c.json({ ok: true }) })
+  api.get('/people/:id/photo', async c => { const id = num(c); if (id !== c.var.u.id) club(c); return jpeg(c, await db.one('select data from photos where user_id=$1', [id]), 'no-store') })
+  api.delete('/people/:id/photo', async c => { const id = num(c); if (id !== c.var.u.id && !top(c.var.u)) fail(403, 'Only the president or vice president can take down someone else’s photo.'); await db.all('delete from photos where user_id=$1', [id]); return c.json({ ok: true }) })
+  api.patch('/profile', async c => { const b = await body(c, z.strictObject({ name: R(100), bio: S(1000), late: S(120), ask: S(120), link: Link, publish: z.boolean() })); await update(db, 'users', c.var.u.id, b); return c.json({ ok: true }) })
   api.post('/profile/password', async c => { const b = await body(c, z.strictObject({ old: Pass, password: Pass })), u = await db.one('select pass from users where id=$1', [c.var.u.id]); if (await limited(db, 'pw:' + c.var.u.id, 8)) fail(429, 'Too many tries. Wait a minute.'); if (!check(b.old, u!.pass)) fail(403, 'Your current password is wrong.'); await db.all('update users set pass=$2 where id=$1', [c.var.u.id, hash(b.password)]); await db.all('delete from sessions where user_id=$1 and token<>$2', [c.var.u.id, sha(getCookie(c, 'hwi')!)]); return c.json({ ok: true }) })
   api.post('/people', async c => {
     const u = c.var.u; must(u, 'people.manage'); const b = await body(c, z.strictObject({ name: R(100), email: Email, role: R(40), team: Team, title: S(100) })); if (above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
@@ -580,8 +584,8 @@ export function createApp(db: Db, o: Opts) {
   })
   const target = async (c: C) => { must(c.var.u, 'people.manage'); const p = need(await db.one('select u.*,r.rank,r.caps,r.all_teams from users u join roles r on r.id=u.role where u.id=$1', [num(c)]), 'That person'); if (above(c.var.u, p)) fail(403, 'You can’t change someone above your own role.'); return p }
   api.patch('/people/:id', async c => {
-    const u = c.var.u, p = await target(c), b = await body(c, z.strictObject({ name: R(100), email: Email, bio: S(1000), link: Link, publish: z.boolean(), role: R(40), team: Team, title: S(100), active: z.boolean(), term: S(20) }).partial()); if (b.role && above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
-    if (['bio', 'link', 'publish'].some(k => k in b) && !top(u) && p.id !== u.id) fail(403, 'Only the president or vice president can change someone else’s public profile.')
+    const u = c.var.u, p = await target(c), b = await body(c, z.strictObject({ name: R(100), email: Email, bio: S(1000), late: S(120), ask: S(120), link: Link, publish: z.boolean(), role: R(40), team: Team, title: S(100), active: z.boolean(), term: S(20) }).partial()); if (b.role && above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
+    if (['bio', 'late', 'ask', 'link', 'publish'].some(k => k in b) && !top(u) && p.id !== u.id) fail(403, 'Only the president or vice president can change someone else’s public profile.')
     // the password is tied to the email, so a new email needs a new password
     const moved = !!b.email && b.email !== p.email; if (moved && p.id === u.id) fail(409, 'Change your own email from your profile, with your password.')
     const link = await db.tx(async q => {

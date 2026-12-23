@@ -6,6 +6,9 @@ create table if not exists users(
   title text not null default '', pass text, active boolean not null default true, term text not null default '', bio text not null default '',
   link text not null default '', publish boolean not null default false, created_at timestamptz not null default now());
 create unique index if not exists users_email on users(lower(email));
+alter table users add column if not exists late text not null default '', add column if not exists ask text not null default '';
+-- v is a random name for the picture, so its address can't be guessed. The picture is a small JPEG in base64.
+create table if not exists photos(user_id int primary key references users(id) on delete cascade, v text not null unique, data text not null);
 create table if not exists sessions(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
 create table if not exists invites(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
 

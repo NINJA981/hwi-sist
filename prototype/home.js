@@ -1,9 +1,10 @@
 {
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 // ---------- who's in each team, from team-data.js ----------
-if(typeof PEOPLE!='undefined'){const named=PEOPLE.filter(p=>p.published&&p.name);
+const lead=$('#lead').textContent,names=()=>{const named=PEOPLE.filter(p=>p.published&&p.name);
  $$('.band').forEach(b=>{b.querySelector('small').textContent=named.filter(p=>p.team==b.dataset.team).map(p=>p.name).join(', ')});
- const top=named.filter(p=>!p.team).map(p=>`${p.name} is ${p.role}.`).join(' ');if(top)$('#lead').textContent+=' '+top}
+ const top=named.filter(p=>!p.team).map(p=>`${p.name} is ${p.role}.`).join(' ');if(top)$('#lead').textContent=lead+' '+top};
+if(typeof PEOPLE!='undefined'){names();window.crew?.then(names)}
 // ---------- what is really happening ----------
 // Asks the club app. If it can't answer, the page's own words and links still hold.
 const at=d=>new Date(d).toLocaleString('en-IN',{weekday:'long',day:'numeric',month:'long',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});

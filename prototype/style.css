@@ -1,5 +1,7 @@
-@font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:swap}
-:root{color-scheme:light;--y:#fac800;--k:#09090b;--c0:#2747f5;--c1:#dc2a12;--c2:#007d52;--c3:#7a2ff0;--c4:#ff7ab8;--c5:#09090b;--an:Anybody,"Arial Black",sans-serif;--tn:"Times New Roman",Tinos,serif}
+@font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:block}
+/* holds the headline's space at the right width until Anybody arrives, so nothing jumps */
+@font-face{font-family:"Anybody space";src:local("Arial Bold"),local("Roboto Bold"),local("Roboto"),local("Helvetica Neue Bold");size-adjust:148%}
+:root{color-scheme:light;--y:#fac800;--k:#09090b;--c0:#2747f5;--c1:#dc2a12;--c2:#007d52;--c3:#7a2ff0;--c4:#ff7ab8;--c5:#09090b;--an:Anybody,"Anybody space","Arial Black",sans-serif;--tn:"Times New Roman",Tinos,serif}
 /* scrollbar: the track is the section behind it, the thumb is that section's text colour. Firefox only takes colours. */
 @property --sb{syntax:"<color>";inherits:true;initial-value:#fff}@property --st{syntax:"<color>";inherits:true;initial-value:#09090b}
 html{transition:--sb .35s,--st .35s}
@@ -52,7 +54,7 @@ nav a:hover{text-decoration:underline;text-underline-offset:5px;text-decoration-
 .flood .hwi{left:auto;width:58vw;font-size:18.4vw;bottom:13vh}
 .log{left:5vw;top:15%;color:#fff;font:850 clamp(30px,5vw,88px)/1.02 var(--an);font-stretch:110%;white-space:pre-line}
 .crew{overflow:hidden;will-change:transform}.a0 svg,.a1,.a3 i,.tapes div,.sun,.ground{will-change:transform}.pn{inset:0;color:#fff;display:flex;flex-direction:column;justify-content:center;padding:70px 50vw 70px 5vw}
-.pn h2{font-size:clamp(38px,6vw,104px)}.pn h3{margin:0 0 14px;font-size:20px}.pn p{max-width:44ch;font-size:clamp(17px,1.5vw,22px);margin-top:20px}.pn .rl{font-weight:700}
+.pn h2{font-size:clamp(38px,6vw,104px)}.pn h3{margin:0 0 14px;font-size:20px}.pn p{max-width:44ch;text-wrap:balance;font-size:clamp(17px,1.5vw,22px);margin-top:20px}.pn .rl{font-weight:700}
 .art{width:min(40vw,66vh);aspect-ratio:1;border-radius:50%;position:absolute;left:73%;top:50%;margin:max(-20vw,-33vh) 0 0 max(-20vw,-33vh)}
 .a0{background:#fff;color:var(--c0)}.a0 svg{width:100%;height:100%;overflow:visible}.a0 text{font:850 27.4px var(--an);font-stretch:100%;fill:currentColor}
 .a0 q{position:absolute;inset:0;display:grid;place-items:center;font:900 min(24vw,38vh)/1 var(--an);quotes:none;padding-top:.36em}
@@ -64,7 +66,7 @@ nav a:hover{text-decoration:underline;text-underline-offset:5px;text-decoration-
 .low{left:5vw;right:5vw;top:38%;font:850 clamp(44px,9vw,160px)/.95 var(--an);font-stretch:110%;letter-spacing:-.03em;text-align:center}
 .l1{color:#7a7a84}.torch{background:var(--y);clip-path:circle(0)}
 .mont span{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font:900 clamp(70px,17vw,300px)/.8 var(--an);opacity:0}.mont{inset:0}
-.re{inset:0}.hwi.vast{color:var(--k);bottom:13vh}.re>*{position:absolute}.fh2{left:5vw;right:5vw;top:14%;font:850 clamp(44px,8.4vw,150px)/.95 var(--an);font-stretch:125%;letter-spacing:-.03em}
+.nw{white-space:nowrap}.re{inset:0}.hwi.vast{justify-content:flex-start;gap:.07em;color:var(--k);bottom:13vh}.re>*{position:absolute}.fh2{left:5vw;right:5vw;top:14%;font:850 clamp(44px,8.4vw,150px)/.95 var(--an);font-stretch:125%;letter-spacing:-.03em}
 .count{background:var(--k);color:#fff;visibility:hidden}.count span{inset:0;display:grid;place-items:center;font:900 min(38vw,52vh)/1 var(--an);font-stretch:120%;opacity:0}
 .count .ship{font-size:13.4vw;font-stretch:130%;color:var(--y)}
 .dawn{background:linear-gradient(#ffd3bd,#fff0d8);visibility:hidden;overflow:hidden}
@@ -113,7 +115,7 @@ label{display:block;font-weight:700;margin:32px 0 4px}input[type=range]{width:10
 .eye{transform:translateY(-34px);transition:transform .7s cubic-bezier(.5,0,.7,1)}.eye rect{fill:transparent;stroke:var(--k);stroke-width:4;stroke-dasharray:9 8}.eye text{font:800 17px var(--an);fill:var(--y);text-anchor:middle;dominant-baseline:middle}
 .done .eye{transform:none}.done .eye rect{fill:var(--k);stroke-dasharray:none}
 #f{position:relative;top:6vh;text-align:center;width:min(76vw,46vh,460px);display:grid;gap:14px;justify-items:center}#f h2{font-size:clamp(23px,4.6vh,44px)}
-.fld{display:grid;gap:10px;justify-items:center;width:100%}.fld label{margin:0}#nm{font:800 26px/1 var(--an);text-align:center;width:min(100%,340px);padding:14px;border:0;border-bottom:4px solid var(--k);background:transparent;color:inherit;border-radius:0}
+#yp:empty{display:none}.fld{display:grid;gap:10px;justify-items:center;width:100%}.fld label{margin:0}#nm{font:800 26px/1 var(--an);text-align:center;width:min(100%,340px);padding:14px;border:0;border-bottom:4px solid var(--k);background:transparent;color:inherit;border-radius:0}
 #yn{position:absolute;bottom:18px;bottom:calc(18px + 100lvh - 100dvh);left:16px;right:16px;text-align:center}.err{font-weight:700;color:#b51b06}.err:empty{display:none}.end{display:flex;flex-wrap:wrap;gap:10px;justify-content:center}[hidden]{display:none!important}
 .ft{display:grid;grid-template-columns:2fr 1fr 1fr;gap:28px;align-items:end}.fb{font:850 clamp(32px,5vw,76px)/1 var(--an);font-stretch:120%}
 @media(max-width:760px){
@@ -123,7 +125,7 @@ label{display:block;font-weight:700;margin:32px 0 4px}input[type=range]{width:10
 .hwi.vast{font-size:29.5vw;bottom:22vh}.big{font-size:21vw}.good{font-size:15vw}.log{top:12%}
 .hold>svg{width:92vw}#f{width:66vw;gap:8px;top:7vh}#f h2{font-size:23px}#f .btn{padding:14px 20px;font-size:16px}#nm{padding:6px;font-size:22px}.end{gap:8px}.cu .say{font-size:15px;max-width:44vw}#fl li{font-size:9.4vw}#fl span{font-size:13px;padding:6px 9px}nav a{padding:10px 6px}.tick{min-height:360px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-@media(max-width:760px){.hold circle{stroke-width:20}#f .btn{padding:12px 14px;font-size:14px}#you:not(.done) #yp{display:none}#yp{font-size:15px;line-height:1.4}.end{flex-wrap:nowrap;white-space:nowrap}}
+@media(max-width:760px){.hold circle{stroke-width:20}#f .btn{padding:12px 14px;font-size:14px}#yp{font-size:15px;line-height:1.4}.end{flex-wrap:nowrap;white-space:nowrap}}
 @media(max-width:760px){.done .end{flex-direction:column;align-items:center;gap:6px}.done #f h2{font-size:21px}.done #yp{font-size:14px}.done #f .btn{padding:9px 16px}}
 @media(max-width:760px){.tl{display:block;margin:auto;padding:12px 4px}}
 @media(max-width:760px){footer a{display:inline-block;padding:10px 0}}
@@ -135,27 +137,31 @@ label{display:block;font-weight:700;margin:32px 0 4px}input[type=range]{width:10
 @media(max-height:500px) and (orientation:landscape){
 .big{top:21%;font-size:min(9vw,21vh)}.good{top:28%;font-size:min(7.6vw,18vh)}.r0{top:22%}
 .fh,.fh2{top:18%;font-size:min(8vw,17vh);max-width:none}.fs{top:58%;font-size:16px}.flood .btn{top:67%;padding:9px 18px;font-size:15px}
-.flood .hwi{left:auto;width:46vw;font-size:min(14vw,34vh);bottom:17vh}.hwi.vast{font-size:min(25vw,40vh);bottom:17vh}
+.flood .hwi{left:auto;width:46vw;font-size:min(14vw,34vh);bottom:17vh}.hwi.vast{font-size:min(25vw,33vh);bottom:17vh}.fh2{font-size:min(8vw,15vh)}
 .pn{justify-content:center;padding:50px 48vw 56px 5vw}.pn h3{margin-bottom:6px;font-size:15px}.pn h2{font-size:min(5.4vw,11vh)}.pn p{font-size:14px;line-height:1.4;margin-top:8px}
 .art{width:min(40vw,60vh);left:73%;top:50%;margin:max(-20vw,-30vh) 0 0 max(-20vw,-30vh)}.a0 q{font-size:min(24vw,34vh)}
 .log{top:18%;font-size:min(5vw,10.5vh)}.low{top:30%;font-size:min(9vw,21vh)}.mont span{font-size:min(17vw,40vh)}.count .ship{font-size:min(13.4vw,34vh)}
 .d1{top:17%;font-size:min(5.6vw,12.5vh)}.ground p{padding-top:20vh;font-size:min(7.4vw,15vh)}
 #clock{font-size:15px}#clock small,.skip{font-size:13px}.cu .nm{font-size:12px;padding:5px 10px}.cu .say{top:54px;font-size:13px;padding:6px 11px;max-width:220px}
-.hold>svg{width:min(90vw,118vh)}#f{top:5vh;width:min(76vw,64vh);gap:6px}#f h2{font-size:min(23px,7vh)}#nm{padding:4px;font-size:20px}#f .btn{padding:9px 16px;font-size:14px}#you:not(.done) #yp{display:none}}
+.hold>svg{width:min(90vw,118vh)}#f{top:5vh;width:min(76vw,64vh);gap:6px}#f h2{font-size:min(23px,7vh)}#nm{padding:4px;font-size:20px}#f .btn{padding:9px 16px;font-size:14px}}
 /* five links in the menu: keep them on one line on small phones */
 @media(max-width:400px){nav{gap:0;padding-inline:10px}nav a{padding:10px 5px;font-size:15px}nav .logo{font-size:15px}}
 /* the logo: six bars. H is two, W is three, I is one: five teams, and you */
-nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1;padding-block:8px}nav .logo svg{height:28px;width:auto;flex:none}nav .logo b{font-weight:850;line-height:1;position:relative;top:.19em}
+nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1;padding-block:8px}nav .logo svg{height:28px;width:auto;flex:none}nav .logo b{font-weight:850;line-height:1;position:relative;top:.19em}nav .logo:hover{text-decoration:none}
 .raw-on nav .logo svg{display:none}.raw-on nav .logo{padding-block:10px;align-items:center}.raw-on nav .logo b{font-weight:400;top:0}.raw-on nav .logo b::before{content:"HWI "}
 .fm{display:block;width:clamp(96px,9vw,150px);height:auto;margin-bottom:28px}
 @media(max-width:400px){nav .logo{font-size:17px;gap:6px}nav .logo svg{height:26px}}
 /* the ending fits between the menu and the note: --s is the ring, sized so the raised I, the ring and the note all show at once */
 @media(min-width:761px) and (min-height:501px){
 .hold{--s:min(90vw,(100vh - 140px)*.88)}.hold>svg{width:var(--s);top:calc(50% + 14px);transform:translate(-50%,-43%)}.eye{transform:translateY(-20px)}
-#f{top:calc(14px + var(--s)*.085);width:min(46vh,460px,var(--s)*.66)}}
-@media(min-width:761px) and (min-height:501px) and (max-height:700px){#f{gap:8px}#yp{font-size:15px;line-height:1.4}#nm{padding:6px;font-size:22px}#f .btn{padding:10px 20px;font-size:15px}}
-@media(min-width:761px) and (min-height:501px) and (max-height:600px){#you:not(.done) #yp{display:none}#f h2{font-size:21px}}
+#f{top:calc(14px + var(--s)*.085);width:min(50vh,500px,var(--s)*.72);gap:3vh}#f h2{font-size:clamp(23px,5.1vh,50px)}.fld{gap:1.8vh}.fld label{font-size:clamp(16px,2.3vh,20px)}.hold circle{stroke-width:20}.done #f{gap:2vh}
+/* the last headline and the giant HWI share the height, so neither runs into the other */
+.fh2{top:13%;font-size:min(8.4vw,14.5vh)}.hwi.vast{font-size:min(29vw,43vh);bottom:12vh}}
+@media(min-width:761px) and (min-height:501px) and (max-height:700px){#yp{font-size:15px;line-height:1.4}#nm{padding:6px;font-size:24px}#f .btn{padding:10px 20px;font-size:15px}}
+@media(min-width:761px) and (min-height:501px) and (max-height:600px){#f h2{font-size:23px}}
 /* a phone turned sideways is too short for a form inside the ring, so they sit side by side */
 @media(max-height:500px) and (orientation:landscape){
 .hold{--s:min(38vw,(100vh - 130px)*.88)}.hold>svg{width:var(--s);left:27%;top:calc(50% + 12px);transform:translate(-50%,-43%)}.eye{transform:translateY(-20px)}
 #f{top:12px;left:21vw;width:min(46vw,380px)}.done #yp{font-size:14px;line-height:1.4}.done .end{flex-flow:row nowrap;gap:8px;white-space:nowrap}.done #f .btn{padding:9px 13px}#yn{font-size:13px;bottom:calc(12px + 100lvh - 100dvh)}#yn .tl{padding-block:0}}
+/* small fits: chapter names stay inside their ring on phones, short lists don't leave one word behind, footer links are easy to hit */
+@media(max-width:480px){.rings div{font-size:10px}}.how li{text-wrap:balance}.ft a{display:inline-block;padding-block:4px}
