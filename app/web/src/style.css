@@ -63,5 +63,3 @@ main>.lead,main>.hint,section>p+.scroll{margin-bottom:30px}.post>div>h3{margin-t
 @media(max-width:760px){.panel.wide .cols{grid-template-columns:minmax(0,1fr)}}
 .more>*+*{margin-top:28px}.more>summary+*{margin-top:16px}.human{width:100%;min-height:65px}.caps input:disabled{opacity:.45}
 @media(max-width:760px){.pub .bar nav a,summary{min-height:44px}.bar .logo{padding:13px 0}summary{padding:10px 0;margin-bottom:6px}.link,.facts .link{padding:11px 0;margin-block:-5px}.score{gap:22px 14px}.score .ring{width:48px;height:48px;flex:none}.score li{gap:12px;min-width:0}.score b{font-size:17px;overflow-wrap:anywhere}}
-/* crew: co-leads and members sit one step in, under the leads */
-.crewrow li.under{padding-left:28px}
