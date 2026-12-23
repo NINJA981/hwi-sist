@@ -149,3 +149,13 @@ nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1
 .raw-on nav .logo svg{display:none}.raw-on nav .logo{padding-block:10px;align-items:center}.raw-on nav .logo b{font-weight:400;top:0}.raw-on nav .logo b::before{content:"HWI "}
 .fm{display:block;width:clamp(96px,9vw,150px);height:auto;margin-bottom:28px}
 @media(max-width:400px){nav .logo{font-size:17px;gap:6px}nav .logo svg{height:26px}}
+/* the ending fits between the menu and the note: --s is the ring, sized so the raised I, the ring and the note all show at once */
+@media(min-width:761px) and (min-height:501px){
+.hold{--s:min(90vw,(100vh - 140px)*.88)}.hold>svg{width:var(--s);top:calc(50% + 14px);transform:translate(-50%,-43%)}.eye{transform:translateY(-20px)}
+#f{top:calc(14px + var(--s)*.085);width:min(46vh,460px,var(--s)*.66)}}
+@media(min-width:761px) and (min-height:501px) and (max-height:700px){#f{gap:8px}#yp{font-size:15px;line-height:1.4}#nm{padding:6px;font-size:22px}#f .btn{padding:10px 20px;font-size:15px}}
+@media(min-width:761px) and (min-height:501px) and (max-height:600px){#you:not(.done) #yp{display:none}#f h2{font-size:21px}}
+/* a phone turned sideways is too short for a form inside the ring, so they sit side by side */
+@media(max-height:500px) and (orientation:landscape){
+.hold{--s:min(38vw,(100vh - 130px)*.88)}.hold>svg{width:var(--s);left:27%;top:calc(50% + 12px);transform:translate(-50%,-43%)}.eye{transform:translateY(-20px)}
+#f{top:12px;left:21vw;width:min(46vw,380px)}.done #yp{font-size:14px;line-height:1.4}.done .end{flex-flow:row nowrap;gap:8px;white-space:nowrap}.done #f .btn{padding:9px 13px}#yn{font-size:13px;bottom:calc(12px + 100lvh - 100dvh)}#yn .tl{padding-block:0}}

@@ -33,7 +33,7 @@ new IntersectionObserver((l,o)=>{if(l.some(x=>x.isIntersecting)){seen();o.discon
 const setName=n=>{const m=$('#me');m.style.setProperty('--c','#09090b');m.innerHTML=`<div class="w">${arrow}<span class="nm"></span></div>`;m.querySelector('.nm').textContent=n;
  if(matchMedia('(pointer:fine)').matches){addEventListener('pointermove',e=>{m.hidden=false;m.style.transform=`translate(${e.clientX+6}px,${e.clientY+8}px)`})}};
 $('#f').onsubmit=e=>{e.preventDefault();const n=$('#nm').value.trim();if(!n){$('#er').textContent='Type a name first. The I needs one.';return $('#nm').focus()}
- $('#er').textContent='';$('#in').textContent=n;$('#you').classList.add('done');$('.fld').hidden=true;$('.end').hidden=$('#again').hidden=false;$('#on').hidden=true;setTimeout(()=>dispatchEvent(new Event('hwi:nav')),650);
+ $('#er').textContent='';$('#in').textContent=n;const it=$('#in');it.style.fontSize='';const il=it.getComputedTextLength();if(il>100)it.style.fontSize=`${1700/il}px`;$('#you').classList.add('done');$('.fld').hidden=true;$('.end').hidden=$('#again').hidden=false;$('#on').hidden=true;setTimeout(()=>dispatchEvent(new Event('hwi:nav')),650);
  setTimeout(()=>hwiBar.follow(),650);$('#yh').textContent='HWI is on.';$('#yp').textContent=`Switched on by ${n}. Tomorrow there’s a new blank page, and the next one’s yours.`;setName(n);$('#yh').tabIndex=-1;$('#yh').focus({preventScroll:true})};
 $('#again').onclick=()=>scrollTo({top:0,behavior:'smooth'});
 let presses=0;$('.a2').onclick=e=>e.currentTarget.classList.toggle('on');
