@@ -134,6 +134,9 @@ test('recruiting: closed by default, private to the right team, ends in an invit
   await call('mem', 'PUT', `/applicants/${id}/review`, { scores: { Curiosity: 5 }, note: 'good' }); const seen = (await call('design', 'GET', `/applicants/${id}`)).d; assert.equal(seen.hidden, 1); assert.equal(seen.reviews.length, 0)
   assert.equal((await mv('design', 'proposed', { offer_team: 'design', offer_title: 'Posters' })).s, 200); assert.equal((await mv('design', 'selected')).s, 403); assert.equal((await mv('pres', 'selected')).s, 200)
   const m = (await call('pres', 'GET', '/outbox')).d.find((x: any) => x.subject.startsWith('Welcome')), link = m.body.match(/invite\/(\S+)/)[1]
+  await join('words', 'lead-content', 'content'); const hid = (await call('words', 'GET', '/outbox')).d.find((x: any) => x.id == m.id); assert.equal(hid.body, ''); assert.equal(hid.locked, true, 'a welcome link is not shown to someone who only sends messages')
+  assert.ok((await call('words', 'GET', '/outbox')).d.some((x: any) => x.body && !x.locked), 'ordinary messages still show')
+  for (const [how, path, b] of [['PATCH', '/outbox/' + m.id, { email: 'thief@example.com' }], ['DELETE', '/outbox/' + m.id, undefined], ['POST', '/outbox/sent', { ids: [m.id], sent: true }]] as const) assert.equal((await call('words', how, path, b)).s, 403)
   assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 200); assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 404); assert.equal((await call('design', 'GET', '/outbox')).s, 403)
 })
 test('leaving the crew ends the session', async () => {
@@ -206,4 +209,7 @@ test('the first welcome is remembered for each person, not each device', async (
   assert.equal((await call('vol', 'GET', '/me')).d.me.welcomed, false)
   assert.equal((await call('vol', 'POST', '/welcome')).s, 200); assert.equal((await call('vol', 'POST', '/welcome')).s, 200)
   assert.equal((await call('vol', 'GET', '/me')).d.me.welcomed, true); assert.equal((await call('mem', 'GET', '/me')).d.me.welcomed, false)
+})
+test('an event can start after its registration is closed, without opening it again', async () => {
+  const e = await openEvent(5, { team: 'design' }); for (const to of ['approved', 'live', 'done']) assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to })).s, 200, to)
 })

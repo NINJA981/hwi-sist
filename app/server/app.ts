@@ -85,7 +85,7 @@ async function promote(q: Q, id: number, site: string) {
 const MOVES: Record<string, Record<string, 'events.manage' | 'events.approve'>> = {
   draft: { proposed: 'events.manage', cancelled: 'events.manage' },
   proposed: { approved: 'events.approve', draft: 'events.approve' },
-  approved: { open: 'events.manage', cancelled: 'events.approve' },
+  approved: { open: 'events.manage', live: 'events.manage', cancelled: 'events.approve' },
   open: { live: 'events.manage', approved: 'events.manage', cancelled: 'events.approve' },
   live: { done: 'events.manage', open: 'events.manage' }, done: { live: 'events.approve' }, cancelled: { draft: 'events.approve' },
 }
@@ -283,7 +283,7 @@ export function createApp(db: Db, o: Opts) {
         ...(can(u, 'tasks.manage') ? await db.all(`select 'task' kind,id,title from tasks where status='review' and ($1 or team=$2) and assignee is distinct from $3 order by id`, [u.all_teams, u.team, id]) : []),
       ],
       applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
-      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'`),
+      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body not like '%/app/invite/%'"}`),
       interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
       shifts: await db.all(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`, [id]),
       meetings: v ? await db.all(`select id,title,starts_at,place,team from meetings where starts_at>now()-interval '2 hours' and ${mineTeam} order by starts_at limit 5`, [u.all_teams ? null : u.team]) : [],
@@ -622,12 +622,15 @@ export function createApp(db: Db, o: Opts) {
   api.post('/people/:id/link', async c => { const p = await target(c); if (!p.active) fail(409, 'Bring them back into the crew first.'); await log(db, c.var.u, `Made a new sign-in link for ${p.name}`, 'person', p.id); return c.json({ link: await invite(db, p.id) }) })
 
   // ---------- club
-  api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); return c.json(await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)) })
+  // A welcome message holds a link that sets a password. Only people who can invite crew may read it, change it or send it.
+  const secret = (m: Row) => m.body.includes('/app/invite/')
+  const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has a private sign-in link. Ask someone who can invite crew to send it.'); return l }
+  api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); const all = can(c.var.u, 'people.manage'); return c.json((await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)).map(m => !all && secret(m) ? { ...m, body: '', locked: true } : m)) })
   const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000) })
   api.post('/outbox', async c => { must(c.var.u, 'outbox.send'); const m = await mail(db, { ...await body(c, Letter), kind: 'message' }); await log(db, c.var.u, `Wrote a message: “${m.subject}”`, 'outbox', m.id); return c.json({ id: m.id }) })
-  api.patch('/outbox/:id', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
-  api.delete('/outbox/:id', async c => { must(c.var.u, 'outbox.send'); const m = need(await db.one('delete from outbox where id=$1 returning subject', [num(c)]), 'That message'); await log(db, c.var.u, `Deleted the message “${m.subject}”`, 'outbox'); return c.json({ ok: true }) })
-  api.post('/outbox/sent', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(500), sent: z.boolean() })); await db.all(`update outbox set status=$2,sent_at=case when $2='sent' then now() end where id=any($1::int[])`, [b.ids, b.sent ? 'sent' : 'waiting']); return c.json({ ok: true }) })
+  api.patch('/outbox/:id', async c => { await letters(c, [num(c)]); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
+  api.delete('/outbox/:id', async c => { await letters(c, [num(c)]); const m = need(await db.one('delete from outbox where id=$1 returning subject', [num(c)]), 'That message'); await log(db, c.var.u, `Deleted the message “${m.subject}”`, 'outbox'); return c.json({ ok: true }) })
+  api.post('/outbox/sent', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(500), sent: z.boolean() })); await letters(c, b.ids); await db.all(`update outbox set status=$2,sent_at=case when $2='sent' then now() end where id=any($1::int[])`, [b.ids, b.sent ? 'sent' : 'waiting']); return c.json({ ok: true }) })
   api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {
