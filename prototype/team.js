@@ -10,7 +10,7 @@ const mid=$('#mid'),orb=$('#orb');let cur=0;
 const show=i=>{cur=i;const p=PEOPLE[i],t=team(p);mid.replaceChildren(el('b','',nm(p)),document.createTextNode(p.role));mid.style.background=t.id?t.c:'#09090b';mid.style.color=t.id?t.t:'#fff';orb.querySelectorAll('.st').forEach((s,k)=>s.classList.toggle('on',k+1==i))};
 PEOPLE.slice(1).forEach((p,k)=>{const b=el('button','st'),t=team(p),a=(-45+k*(270/(PEOPLE.length-2)))*Math.PI/180;b.style.setProperty('--c',t.id?t.c:'#09090b');b.setAttribute('aria-label',`${nm(p)}, ${p.role}`);b.innerHTML=arrow;
  b.style.left=50+37.5*Math.cos(a)+'%';b.style.top=50+37.5*Math.sin(a)+'%';b.onpointerenter=()=>show(k+1);b.onfocus=()=>show(k+1);b.onclick=()=>open(k+1);orb.append(b)});
-const slot=el('a','slot');slot.href='index.html#you';slot.setAttribute('aria-label','The empty place is yours');orb.append(slot);
+const slot=el('a','slot');slot.href='/#you';slot.setAttribute('aria-label','The empty place is yours');orb.append(slot);
 mid.onclick=()=>open(cur);show(0);
 // president
 PEOPLE.forEach((p,i)=>{if(p.team)return;const s=el('section',(i?'white':'ink')+' pres'),w=el('div','wrap'),g=el('div','two'),ph=el('div','ph'),d=el('div'),o=el('button','btn o','Open profile');o.dataset.p=i;photo(ph,p);

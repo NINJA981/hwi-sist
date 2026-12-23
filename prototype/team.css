@@ -53,3 +53,5 @@ footer .ft{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,4fr) minmax
 .pres .h3{font:850 clamp(26px,2.7vw,46px)/1.05 var(--an);font-stretch:115%}main .pres h2.nmx{font-size:12vw;line-height:.95;text-wrap:nowrap}.pres.white .nmx{color:var(--k)}.pres.white .own{color:#5c5c66}.pres.white .ph{--c:var(--k);--t:var(--y);background:var(--k);color:var(--y)}
 @media(max-width:760px){main .pres h2.nmx{font-size:14vw}}
 @media(max-height:500px) and (orientation:landscape){.mid b{font-size:12px}.mid{font-size:11px;line-height:1.25}.th h1{font-size:min(5vw,11vh)}}
+/* room between lines, so a p never touches the letter under it */
+main h1,main h2:not(.nmx),#dn{line-height:1.1}

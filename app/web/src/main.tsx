@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import './style.css'
-import { A, act, api, ClubCtx, Form, Panel, Ring, Toasts, go, refresh, toast, useApi, useClub, usePath, lock, type Club, type Row } from './ui'
+import { A, act, api, ClubCtx, Form, Logo, Panel, Ring, Toasts, go, refresh, toast, useApi, useClub, usePath, lock, type Club, type Row } from './ui'
 import { Today } from './today'
 import { Work } from './work'
 import { Events } from './events'
@@ -25,7 +25,7 @@ function Shell({ path }: { path: string[] }) {
   useEffect(() => { const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() == 'k') { e.preventDefault(); setFind(true) } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
   const nav = NAV.filter(n => c.can('club.view') || ['', 'events', 'people'].includes(n[0]))
   return <><a className="jump" href="#main">Skip to content</a>
-    <header className="bar"><a href="/" className="logo">HWI SIST</a><nav aria-label="Main">{nav.map(([h, t]) => <A key={h} href={'/app' + (h && '/' + h)} aria-current={sec == h ? 'page' : undefined}>{h == 'people' && !c.can('club.view') ? 'You' : t}</A>)}</nav>
+    <header className="bar"><Logo /><nav aria-label="Main">{nav.map(([h, t]) => <A key={h} href={'/app' + (h && '/' + h)} aria-current={sec == h ? 'page' : undefined}>{h == 'people' && !c.can('club.view') ? 'You' : t}</A>)}</nav>
       <div className="who">{c.can('club.view') && <button className="quiet" onClick={() => setFind(true)}>Find <kbd>Ctrl K</kbd></button>}<button className="quiet" onClick={async () => { await act('/logout', 'POST'); location.href = '/app' }}>Sign out</button></div></header>
     {c.demo && <p className="demo">Sample data. You’re looking as <b>{c.me.name}</b>. Sign out to try another role.</p>}
     <main id="main" ref={main} tabIndex={-1}>{sec == '' ? <Today /> : sec == 'work' ? <Work sub={path[2]} /> : sec == 'events' ? <Events id={Number(path[2])} tab={path[3]} /> : sec == 'people' ? <People sub={path[2]} /> : sec == 'money' ? <Money sub={path[2]} /> : sec == 'club' ? <ClubPages sub={path[2]} /> : <p className="empty">There’s nothing at this address. <A href="/app">Go to Today</A></p>}</main>
@@ -35,7 +35,7 @@ function Door({ invite }: { invite?: string }) {
   const s = useApi('/public/state'), inv = useApi(invite ? '/public/invite/' + invite : null)
   const enter = async (path: string, b: Row, email = b.email) => { try { await api('/public' + path, 'POST', b.password ? { ...b, password: await lock(email, b.password, path != '/login') } : b); if (invite) go('/app', true); dispatchEvent(new Event('signed-in')) } catch (e: any) { toast(e.message, true) } }
   const d = s.data
-  return <div className="door"><div className="big"><Ring v={invite || d?.setup ? .3 : .84} size={220} /></div><main><a href="/" className="logo">HWI SIST</a>
+  return <div className="door"><div className="big"><Ring v={invite || d?.setup ? .3 : .84} size={220} /></div><main><Logo />
     {invite ? inv.error ? <><h1>This link doesn’t work any more.</h1><p>{inv.error}</p><A className="btn" href="/app">Go to sign in</A></> : inv.data && <><h1>{inv.data.known ? 'Set a new password' : `Welcome, ${inv.data.name}`}</h1><p>You’ll sign in with {inv.data.email}.</p><Form go="Save and enter" fields={[{ k: 'password', label: 'Choose a password', type: 'password', req: true, auto: 'new-password', hint: 'At least 10 characters.' }]} save={v => enter('/invite/' + invite, v, inv.data.email)} /></>
       : d?.setup ? <><h1>Start the club</h1><p>This makes the first account. You need the setup key. After this, you invite everyone else.</p><Form go="Start" fields={[{ k: 'key', label: 'Setup key', req: true }, { k: 'name', label: 'Your name', req: true, auto: 'name' }, { k: 'role', label: 'You are the', type: 'select', req: true, opts: [['president', 'President'], ['vice', 'Vice President']], hint: 'Both can control everything.' }, { k: 'email', label: 'Email', type: 'email', req: true, auto: 'email' }, { k: 'password', label: 'Password', type: 'password', req: true, auto: 'new-password', hint: 'At least 10 characters.' }]} init={{ role: 'president' }} save={v => enter('/setup', v)} /></>
         : d?.demo ? <><h1>Whose day do you want to see?</h1><p>Everyone here is made up. Each role sees different things.</p><ul className="pick">{d.people.map((p: Row) => <li key={p.id}><button onClick={() => enter('/demo', { id: p.id })}><b>{p.role}</b><span>{p.name}</span></button></li>)}</ul></>

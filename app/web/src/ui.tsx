@@ -51,6 +51,8 @@ export const ClubCtx = createContext<Club>(null as any)
 export const useClub = () => { const c = useContext(ClubCtx); return { ...c, top: c.me.rank <= 1, can: (k: string) => c.me.caps.includes(k) as boolean, team: (id?: string | null) => c.teams.find(t => t.id == id), person: (id?: number | null) => c.people.find(p => p.id == id) } }
 
 // ---------- small parts
+/** Six bars. H is two, W is three, I is one: five teams, and you. */
+export const Logo = () => <a href="/home" className="logo" aria-label="HWI SIST"><svg viewBox="0 0 96 72" aria-hidden="true"><path fill="currentColor" d="M0 0H10V31H16V0H26V72H16V41H10V72H0ZM35 0H45V62H51V24H61V62H67V0H77V72H35ZM86 0H96V72H86Z" /></svg><b>SIST</b></a>
 export const Ring = ({ v, size = 26, label }: { v: number; size?: number; label?: string }) => <svg className="ring" width={size} height={size} viewBox="0 0 32 32" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}><circle cx="16" cy="16" r="12.5" className="bg" /><circle cx="16" cy="16" r="12.5" pathLength="100" strokeDasharray={`${Math.min(1, v) * 100} 101`} className="fg" style={v <= 0 ? { opacity: 0 } : undefined} />{v >= 1 && <circle cx="16" cy="16" r="5" className="dot" />}</svg>
 export const TeamTag = ({ id }: { id?: string | null }) => { const t = useClub().team(id); return t ? <span className="team"><i style={{ background: t.color }} />{t.name}</span> : <span className="team">Whole club</span> }
 export const Load = ({ q, children }: { q: { data?: any; error?: string }; children: (d: any) => ReactNode }) => q.data !== undefined ? <>{children(q.data)}</> : q.error ? <p className="empty" role="alert">{q.error}</p> : <p className="empty" aria-busy="true">Loading…</p>

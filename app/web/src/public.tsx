@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useHuman } from './human'
-import { A, Copy, Form, Input, Load, Ring, Sure, act, api, date, plural, toast, useApi, when, type Field, type Row } from './ui'
+import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, plural, toast, useApi, when, type Field, type Row } from './ui'
 
-const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><a href="/" className="logo">HWI SIST</a><nav aria-label="Main"><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
+const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
 const T = ({ t }: { t: string }) => { useEffect(() => { document.title = t + ' · HWI SIST' }, [t]); return null }
 export function Public({ path }: { path: string[] }) {
   const [a, b] = path

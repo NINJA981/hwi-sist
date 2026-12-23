@@ -1,9 +1,11 @@
 @font-face{font-family:Anybody;src:url(/vendor/anybody.woff2) format("woff2");font-weight:100 900;font-stretch:50% 150%;font-display:swap}
 :root{color-scheme:light;--y:#fac800;--k:#09090b;--c0:#2747f5;--c1:#dc2a12;--c2:#007d52;--c3:#7a2ff0;--c4:#ff7ab8;--c5:#09090b;--an:Anybody,"Arial Black",sans-serif;--tn:"Times New Roman",Tinos,serif}
-/* scrollbar: brand yellow on black. Firefox only takes colours, so it gets the fallback. */
-::-webkit-scrollbar{width:12px;height:12px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:#09090b}
-::-webkit-scrollbar-thumb{background:#fac800;border:3px solid #09090b;border-radius:99px;min-height:48px}::-webkit-scrollbar-thumb:hover{background:#ffdb4d;border-width:2px}
-@supports not selector(::-webkit-scrollbar){html{scrollbar-color:#fac800 #09090b}}
+/* scrollbar: the track is the section behind it, the thumb is that section's text colour. Firefox only takes colours. */
+@property --sb{syntax:"<color>";inherits:true;initial-value:#fff}@property --st{syntax:"<color>";inherits:true;initial-value:#09090b}
+html{transition:--sb .35s,--st .35s}
+::-webkit-scrollbar{width:14px;height:14px}::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:var(--sb)}
+::-webkit-scrollbar-thumb{background:var(--st);border:3px solid var(--sb);border-radius:99px;min-height:48px}::-webkit-scrollbar-thumb:hover{border-width:2px}
+@supports not selector(::-webkit-scrollbar){html{scrollbar-color:var(--st) var(--sb)}}
 *{box-sizing:border-box;min-width:0}
 html{scroll-behavior:auto}
 body{margin:0;background:#fff;color:var(--k);font:17px/1.55 "Hanken Grotesk",Arial,sans-serif;overflow-x:clip}
@@ -140,3 +142,10 @@ label{display:block;font-weight:700;margin:32px 0 4px}input[type=range]{width:10
 .d1{top:17%;font-size:min(5.6vw,12.5vh)}.ground p{padding-top:20vh;font-size:min(7.4vw,15vh)}
 #clock{font-size:15px}#clock small,.skip{font-size:13px}.cu .nm{font-size:12px;padding:5px 10px}.cu .say{top:54px;font-size:13px;padding:6px 11px;max-width:220px}
 .hold>svg{width:min(90vw,118vh)}#f{top:5vh;width:min(76vw,64vh);gap:6px}#f h2{font-size:min(23px,7vh)}#nm{padding:4px;font-size:20px}#f .btn{padding:9px 16px;font-size:14px}#you:not(.done) #yp{display:none}}
+/* five links in the menu: keep them on one line on small phones */
+@media(max-width:400px){nav{gap:0;padding-inline:10px}nav a{padding:10px 5px;font-size:15px}nav .logo{font-size:15px}}
+/* the logo: six bars. H is two, W is three, I is one: five teams, and you */
+nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1;padding-block:8px}nav .logo svg{height:28px;width:auto;flex:none}nav .logo b{font-weight:850;line-height:1;position:relative;top:.19em}
+.raw-on nav .logo svg{display:none}.raw-on nav .logo{padding-block:10px;align-items:center}.raw-on nav .logo b{font-weight:400;top:0}.raw-on nav .logo b::before{content:"HWI "}
+.fm{display:block;width:clamp(96px,9vw,150px);height:auto;margin-bottom:28px}
+@media(max-width:400px){nav .logo{font-size:17px;gap:6px}nav .logo svg{height:26px}}

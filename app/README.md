@@ -9,7 +9,7 @@ The public site, event registration, tickets, recruiting and the crew workspace,
 | Test the backend | `pnpm test` |
 | Check types | `pnpm check` |
 
-- `server/schema.sql` database, `server/app.ts` every rule and permission, `web/src/` pages, `../prototype/` public story and team page.
+- `server/schema.sql` database, `server/app.ts` every rule and permission, `web/src/` pages, `../prototype/` public story (`/`), home page (`/home`), team page and logo files. New visitors get the story; after that `/` opens the home page, and `/?story` replays it.
 - Data lives in `data/` (never commit it). Stop the server before copying that folder as a backup. Only one server may use a data folder at a time.
 - Settings: `PORT`, `HOST`, `DATA_DIR`, `SITE_URL` (the public https address, used in ticket and invitation links).
 

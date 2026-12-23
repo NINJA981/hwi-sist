@@ -19,37 +19,22 @@ const back={'I can’t code':'Nobody asked you to. Somebody had to fix the words
 const pick=d=>{$('#d2').textContent=`At 4 PM you said “${d}”.`;$('#d3').textContent=back[d]};pick('I’ll just watch this one');
 $$('#tapes div').forEach((e,i)=>e.onclick=()=>{$$('#tapes div').forEach(x=>x.classList.toggle('pick',x==e));pick(doubts[i]);$('#ask').textContent='Noted. Keep scrolling.'});
 $('#mont').innerHTML=['Move it.','Fix it.','Break it.','Fix it.','Again.'].map(w=>`<span>${w}</span>`).join('');
-// ---------- event card ----------
-const L=[['Announced. A name and an outline, nothing else.','To be decided','To be decided','To be decided','Watch this space','#fff','#09090b',50],['Taking shape. Details land as the crew confirms them.','A Friday, 6 PM','To be decided','2 to 4 people','Registration opens soon','#fff','#09090b',75],['Open. Colour floods in and you can register.','A Friday, 6 PM','Main auditorium','2 to 4 people','Register your team','#fac800','#09090b',105],['Live. Your ticket checks you in and the clock is running.','Right now','Main auditorium','2 to 4 people','11 hours 42 minutes left','#09090b','#fac800',135],['Finished. Projects, photos and names stay here for good.','That one Friday','Main auditorium','Everyone who stayed','See what got built','#007d52','#fff',150]];
-const life=()=>{const l=L[$('#life').value],t=$('#tick');$('#lifet').textContent=l[0];t.querySelectorAll('dd').forEach((d,i)=>d.textContent=l[i+1]);t.querySelector('.tb').textContent=l[4];t.style.background=l[5];t.style.color=l[6];t.style.borderStyle=$('#life').value=='0'?'dashed':'solid';t.style.setProperty('--w',l[7])};
-$('#life').oninput=life;life();
 // ---------- what is really happening ----------
-// Asks the club app. If it can't answer, the page keeps the sample and its links still work.
-const line=(p,before,href,label,after='')=>{const a=document.createElement('a');a.href=href;a.textContent=label;p.replaceChildren(before,a,after)};
-const at=d=>new Date(d).toLocaleString('en-IN',{weekday:'long',day:'numeric',month:'long',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
-const btn=(e,href,label)=>{e.href=href;e.textContent=label};
-fetch('/api/public/now').then(r=>r.ok?r.json():Promise.reject()).then(({recruiting,event:e,now})=>{
- if(recruiting)line($('#qr'),'Yes. ','/apply','Apply here','. It takes a few minutes.');
- else line($('#qr'),'Not at the moment. When a new round opens, the ','/apply','join page',' will say so.');
- if(!e){if(!recruiting){btn($('#n1'),'team.html','Meet the crew');$('#n2').hidden=true}return}
- const url='/e/'+e.slug,live=e.status=='live',soon=e.opens_at&&new Date(now)<new Date(e.opens_at),over=e.closes_at&&new Date(now)>new Date(e.closes_at),full=e.seats_left<1;
- const go=live?'See what’s on':soon?'See the details':over?'See the details':full?'Join the waiting list':'Save your seat';
- $('#eh').textContent=live?'It’s happening right now.':'This one’s real.';$('#el').textContent=e.summary;
- $('#slide').hidden=$('#es').hidden=true;$('#more').hidden=false;
- const c=$('#tick'),dd=c.querySelectorAll('dd'),n=[e.team_min,e.team_max];c.classList.add('real');c.classList.toggle('live',live);
- c.querySelector('.tn').textContent=e.title;dd[0].textContent=at(e.starts_at);dd[1].textContent=e.place;dd[2].textContent=n[1]==1?'Come on your own':n[0]==n[1]?`${n[1]} people`:`${n[0]} to ${n[1]} people`;
- c.style.cssText=live?'--w:120;background:#09090b;color:#fac800':'--w:100;background:#fac800;color:#09090b';
- const a=document.createElement('a');a.className='btn';btn(a,url,go);
- const s=document.createElement('p');s.textContent=live?'Already running.':soon?`Registration opens ${at(e.opens_at)}.`:over?'Registration has closed.':full?'Every seat is taken for now.':e.seats_left==1?'1 seat left.':`${e.seats_left} seats left.`;c.querySelector('.tb').replaceChildren(s,a);
- line($('#qe'),e.title+', '+at(e.starts_at)+'. ',url,go,'.');
- btn($('#n1'),url,go);if(recruiting)btn($('#n2'),'/apply','Join the crew');
+// The home page has the details. The ending only offers the one thing worth doing next.
+fetch('/api/public/now').then(r=>r.ok?r.json():Promise.reject()).then(({recruiting,event:e})=>{const b=$('#n2');
+ if(e){b.href='/e/'+e.slug;b.textContent='See the next event'}else if(recruiting){b.href='/apply';b.textContent='Join the crew'}
 }).catch(()=>{});
+// ---------- been here before ----------
+// Finishing the story, or leaving it for the home page, means the next visit starts at home.
+const seen=()=>{try{localStorage.setItem('hwi-seen','1')}catch{}};
+$$('a[href="/home"]').forEach(a=>a.addEventListener('click',seen));
+new IntersectionObserver((l,o)=>{if(l.some(x=>x.isIntersecting)){seen();o.disconnect()}}).observe($('#f'));
 // ---------- finale ----------
 const setName=n=>{const m=$('#me');m.style.setProperty('--c','#09090b');m.innerHTML=`<div class="w">${arrow}<span class="nm"></span></div>`;m.querySelector('.nm').textContent=n;
  if(matchMedia('(pointer:fine)').matches){addEventListener('pointermove',e=>{m.hidden=false;m.style.transform=`translate(${e.clientX+6}px,${e.clientY+8}px)`})}};
 $('#f').onsubmit=e=>{e.preventDefault();const n=$('#nm').value.trim();if(!n){$('#er').textContent='Type a name first. The I needs one.';return $('#nm').focus()}
- $('#er').textContent='';$('#in').textContent=n;$('#you').classList.add('done');$('.fld').hidden=true;$('.end').hidden=$('#again').hidden=false;setTimeout(()=>dispatchEvent(new Event('hwi:nav')),650);
- $('#yh').textContent='HWI is on.';$('#yp').textContent=`Switched on by ${n}. Tomorrow there’s a new blank page, and the next one’s yours.`;setName(n);$('#yh').tabIndex=-1;$('#yh').focus({preventScroll:true})};
+ $('#er').textContent='';$('#in').textContent=n;$('#you').classList.add('done');$('.fld').hidden=true;$('.end').hidden=$('#again').hidden=false;$('#on').hidden=true;setTimeout(()=>dispatchEvent(new Event('hwi:nav')),650);
+ setTimeout(()=>hwiBar.follow(),650);$('#yh').textContent='HWI is on.';$('#yp').textContent=`Switched on by ${n}. Tomorrow there’s a new blank page, and the next one’s yours.`;setName(n);$('#yh').tabIndex=-1;$('#yh').focus({preventScroll:true})};
 $('#again').onclick=()=>scrollTo({top:0,behavior:'smooth'});
 let presses=0;$('.a2').onclick=e=>e.currentTarget.classList.toggle('on');
 // ---------- story ----------
@@ -66,6 +51,8 @@ $('#press').onclick=()=>{presses++;gsap.fromTo('#hwi u',{yPercent:0},{yPercent:-
 const K=[[0,972],[2,980],[5,1023],[6.6,1110],[8.4,1215],[9.8,1260],[14.8,1550],[15.5,1567],[17,1591],[18.8,1660],[21,1795],[22,1800],[26,1824]];
 // menu and clock colour by position
 const NC=[[0,'#09090b'],[10,'#fff'],[13.75,'#09090b'],[15.45,'#fff'],[18.7,'#09090b'],[20.95,'#fff'],[22,'#09090b'],[25.97,'#fff']];
+// scrollbar by position: track, thumb. It starts as the browser's plain grey one and joins in when Design floods the page.
+const Y='#fac800',B='#09090b',SB=[[0,'#f1f1f1','#b4b4b4'],[7.2,Y,B],[10.05,'#2747f5','#fff'],[11,'#dc2a12','#fff'],[11.95,'#007d52','#fff'],[12.9,'#7a2ff0','#fff'],[13.85,'#ff7ab8',B],[14.65,Y,B],[15.42,B,Y],[18.55,Y,B],[20.95,B,Y],[22.2,'#ffe2c9',B],[25.6,B,'#fff']];
 let lastT='',lastC='',warm=0,seen='',storyEnd=0,lastY=-1;
 const E={flood:$('.flood'),gd:$('.gd'),crew:$('.crew'),torch:$('.torch')};
 // touch the page only when a value really changed
@@ -77,6 +64,7 @@ const render=()=>{if(!tl)return;const t=tl.time(),Y=scrollY,moving=t>17.2&&t<18.
  if(key!==seen||moving||warm){seen=key;draw(t)}
  if(warm)return;lastY=Y;
  const past=Y>storyEnd;let c=past?navBelow():NC.filter(n=>t>=n[0]).pop()[1];if(c!=lastC){lastC=c;root.style.setProperty('--nc',c)}
+ hwiBar.busy=!past;if(past)hwiBar.follow();else hwiBar.paint(...SB.filter(n=>t>=n[0]).pop().slice(1));
  root.classList.toggle('raw-on',!past&&t<7.35);root.classList.toggle('past',past)};
 const draw=t=>{const vm=Math.min(W,H),diag=Math.hypot(W,H);
  tor.x+=((ptr.on?ptr.x:.5)-tor.x)*.12;tor.y+=((ptr.on?ptr.y:.45)-tor.y)*.12;
@@ -180,11 +168,6 @@ const mm=gsap.matchMedia();mm.add({ph:'(max-width:760px) and (orientation:portra
 gsap.ticker.add(render);
 // opening line types itself
 const r0='This page isn’t finished. Neither is the club.';let n=0;const ty=setInterval(()=>{n++;$$('.rt').forEach(e=>e.textContent=r0.slice(0,n));if(n>=r0.length)clearInterval(ty)},38);
-// one bright row at a time
-$$('#fl li').forEach(e=>ScrollTrigger.create({trigger:e,start:'top 62%',end:'bottom 62%',toggleClass:'now'}));
-// sections after the story
-$$('#fl li').forEach(e=>gsap.fromTo(e,{'--w':50},{'--w':innerWidth<760?86:128,ease:'none',scrollTrigger:{trigger:e,start:'top 100%',end:'top 45%',scrub:.4}}));
-$$('.rings div').forEach((e,i)=>gsap.fromTo(e,{'--a':0},{'--a':i==10?.82:1,ease:'none',scrollTrigger:{trigger:'#rings',start:`top ${95-i*3}%`,end:`top ${55-i*3}%`,scrub:.5}}));
 const tr={v:-290};gsap.to(tr,{v:-65,ease:'none',onUpdate:()=>$('.hold circle').setAttribute('transform',`rotate(${tr.v} 200 200)`),scrollTrigger:{trigger:'#you',start:'top 80%',end:'top top',scrub:.5}});
 // draw each scene once behind the opening line, so the first scroll doesn't stutter
 document.fonts.ready.then(async()=>{ScrollTrigger.refresh();const fr=()=>new Promise(r=>requestAnimationFrame(r)),top=()=>scrollY<4&&!document.hidden;
