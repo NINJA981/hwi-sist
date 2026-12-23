@@ -201,3 +201,9 @@ test('a crew profile and its photo are public only while that person says so', a
   assert.equal((await call('design', 'DELETE', `/people/${ids.mem}/photo`)).s, 403); assert.equal((await call('pres', 'DELETE', `/people/${ids.mem}/photo`)).s, 200)
   assert.equal((await crew())[0].photo, ''); assert.equal((await call(null, 'GET', '/public/photo/' + v)).s, 404); await call('mem', 'PATCH', '/profile', me)
 })
+test('the first welcome is remembered for each person, not each device', async () => {
+  assert.equal((await call(null, 'POST', '/welcome')).s, 401)
+  assert.equal((await call('vol', 'GET', '/me')).d.me.welcomed, false)
+  assert.equal((await call('vol', 'POST', '/welcome')).s, 200); assert.equal((await call('vol', 'POST', '/welcome')).s, 200)
+  assert.equal((await call('vol', 'GET', '/me')).d.me.welcomed, true); assert.equal((await call('mem', 'GET', '/me')).d.me.welcomed, false)
+})

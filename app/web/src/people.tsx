@@ -15,13 +15,13 @@ async function shrink(f: File) {
   for (const q of [.84, .7, .55, .4]) { const d = c.toDataURL('image/jpeg', q).split(',')[1]; if (d.length < 185_000) return d }
   throw new Error('too big')
 }
-function Photo({ p }: { p: Row }) {
+export function Photo({ p }: { p: Row }) {
   const [b, busy] = useState(false), changed = () => dispatchEvent(new Event('club-changed'))
   return <div className="photo">{p.photo ? <img src={`/api/people/${p.id}/photo?v=${p.photo}`} alt="Your photo" width="112" height="112" /> : <span aria-hidden="true">{p.name[0]}</span>}
     <div><label className="btn line">{b ? 'Saving…' : p.photo ? 'Change photo' : 'Add a photo'}<input type="file" accept="image/*" disabled={b} onChange={async e => { const t = e.target, f = t.files?.[0]; if (!f) return; busy(true); try { const data = await shrink(f).catch(() => null); if (!data) toast('That photo couldn’t be opened. Try a JPG or a screenshot of it.', true); else if (await act('/profile/photo', 'PUT', { data }, 'Photo saved.')) changed() } finally { busy(false); t.value = '' } }} /></label>
       {p.photo && <Sure ask="Take your photo down?" run={async () => { if (await act(`/people/${p.id}/photo`, 'DELETE', undefined, 'Photo removed.')) changed() }}>Remove it</Sure>}<small className="hint">A clear face works best. It’s cropped to a circle.</small></div></div>
 }
-const ANSWERS: Field[] = [{ k: 'late', label: 'At 2:07 AM I was…', hint: 'For example: moving one logo two pixels left' }, { k: 'ask', label: 'Ask me about…', hint: 'Anything you could talk about for an hour' }]
+export const ANSWERS: Field[] = [{ k: 'late', label: 'At 2:07 AM I was…', hint: 'For example: moving one logo two pixels left' }, { k: 'ask', label: 'Ask me about…', hint: 'Anything you could talk about for an hour' }]
 function Profile({ p }: { p: Row }) {
   return <><Photo p={p} /><Form init={p} fields={[{ k: 'name', label: 'Name', req: true }, ...ANSWERS, { k: 'bio', label: 'A few words about you', type: 'long' }, { k: 'link', label: 'One link', type: 'url', hint: 'Starts with https://' }, { k: 'publish', label: 'Show all of this on the public team page', type: 'check', hint: 'Your photo, name, answers, words and link. Anything you leave blank isn’t shown.' }]} save={async v => { if (await act('/profile', 'PATCH', v, 'Saved.')) dispatchEvent(new Event('club-changed')) }} />
     <details><summary>Change password</summary><Form go="Change it" fields={[{ k: 'old', label: 'Current password', type: 'password', req: true, auto: 'current-password' }, { k: 'password', label: 'New password', type: 'password', req: true, auto: 'new-password', hint: 'At least 10 characters.' }]} save={async v => v.password.length < 10 ? toast('Use at least 10 characters.', true) : act('/profile/password', 'POST', { old: await lock(p.email, v.old), password: await lock(p.email, v.password, true) }, 'Changed. Other devices are signed out.')} /></details>

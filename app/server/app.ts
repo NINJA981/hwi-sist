@@ -5,7 +5,7 @@ import * as z from 'zod'
 import { CAPS, type Db, type Q, type Row } from './db.ts'
 import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
 
-type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; late: string; ask: string; photo: string | null; link: string; publish: boolean; term: string; all_teams: boolean; caps: string[] }
+type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; late: string; ask: string; photo: string | null; link: string; publish: boolean; welcomed: boolean; term: string; all_teams: boolean; caps: string[] }
 type Env = { Variables: { u: User } }
 type C = Context<Env>
 export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string } }
@@ -255,7 +255,7 @@ export function createApp(db: Db, o: Opts) {
   // ---------- signed in
   api.use('*', async (c, next) => {
     const t = getCookie(c, 'hwi')
-    const u = t && await db.one(`select u.id,u.name,u.email,u.role,u.team,u.title,u.bio,u.late,u.ask,(select v from photos where user_id=u.id) photo,u.link,u.publish,u.term,r.rank,r.all_teams,r.caps from sessions s join users u on u.id=s.user_id join roles r on r.id=u.role where s.token=$1 and s.expires_at>now() and u.active`, [sha(t)])
+    const u = t && await db.one(`select u.id,u.name,u.email,u.role,u.team,u.title,u.bio,u.late,u.ask,(select v from photos where user_id=u.id) photo,u.link,u.publish,u.welcomed_at is not null welcomed,u.term,r.rank,r.all_teams,r.caps from sessions s join users u on u.id=s.user_id join roles r on r.id=u.role where s.token=$1 and s.expires_at>now() and u.active`, [sha(t)])
     if (!u) fail(401, 'Sign in to continue.')
     c.set('u', u as User); await next()
   })
@@ -265,6 +265,9 @@ export function createApp(db: Db, o: Opts) {
     people: can(c.var.u, 'club.view') ? await db.all('select id,name,team,title from users where active order by name') : [{ id: c.var.u.id, name: c.var.u.name, team: c.var.u.team, title: c.var.u.title }],
     events: can(c.var.u, 'club.view') ? await db.all(`select id,title,status from events where status not in('cancelled') order by id desc limit 100`) : [],
   }))
+
+  // the first-time welcome, seen once per person on any device
+  api.post('/welcome', async c => { await db.all('update users set welcomed_at=coalesce(welcomed_at,now()) where id=$1', [c.var.u.id]); return c.json({ ok: true }) })
 
   const APPL = `(a.interviewer=$1 or ($2 and ($3 or a.first_team=$4 or a.second_team=$4)))`
   const applArgs = (u: User) => [u.id, can(u, 'recruit.view'), u.all_teams, u.team]

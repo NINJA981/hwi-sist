@@ -9,6 +9,7 @@ import { People } from './people'
 import { Money } from './money'
 import { ClubPages } from './club'
 import { Public } from './public'
+import { seenToday, sawToday, Welcome } from './welcome'
 
 const NAV: [string, string][] = [['', 'Today'], ['work', 'Work'], ['events', 'Events'], ['people', 'People'], ['money', 'Money'], ['club', 'Club']]
 
@@ -42,9 +43,12 @@ function Door({ invite }: { invite?: string }) {
           : d ? <><h1>Come in</h1><Form go="Sign in" fields={[{ k: 'email', label: 'Email', type: 'email', req: true, auto: 'username' }, { k: 'password', label: 'Password', type: 'password', req: true, auto: 'current-password' }]} save={v => enter('/login', v)} /><p className="hint">Forgot it? Ask the president for a new link.</p></> : <p>{s.error}</p>}</main></div>
 }
 function App() {
-  const u = usePath(), path = u.pathname.split('/').filter(Boolean), [club, set] = useState<Club | null>(null), [ready, setReady] = useState(false), inApp = path[0] == 'app'
+  const u = usePath(), path = u.pathname.split('/').filter(Boolean), [club, set] = useState<Club | null>(null), [ready, setReady] = useState(false), inApp = path[0] == 'app', [greeted, setGreeted] = useState(false)
+  // Only at /app itself: a link to a task or the check-in desk always opens straight away.
+  const hello = !!club && !greeted && path.length == 1 && !u.search && (!club.me.welcomed || !seenToday(club.me.id))
+  useEffect(() => { if (club?.me.welcomed && path.length > 1) sawToday(club.me.id) }, [club, path.length])
   const load = () => api('/me').then(set, () => set(null)).finally(() => setReady(true))
-  useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
-  return <>{!inApp ? <Public path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}><Shell path={path} /></ClubCtx.Provider> : <Door />}<Toasts /></>
+  useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
+  return <>{!inApp ? <Public path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}>{hello ? <Welcome key={club.me.id} done={() => setGreeted(true)} /> : <Shell path={path} />}</ClubCtx.Provider> : <Door />}<Toasts /></>
 }
 createRoot(document.getElementById('root')!).render(<App />)
