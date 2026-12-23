@@ -36,7 +36,7 @@ Every request makes its own database client. Cloudflare Hyperdrive (`hwi-sist-db
 3. Deploy, New deployment, Web app. Execute as: Me. Who has access: Anyone. Allow it to send email, then copy the web app address.
 4. In `app/`: `pnpm exec wrangler secret put MAIL_URL` (the address) and `pnpm exec wrangler secret put MAIL_KEY` (the same random value).
 
-New messages then send themselves right away, and an hourly run picks up anything left. Messages written before email was on stay in the Outbox. To stop sending, delete the two secrets. The privacy page shows `CONTACT` from `wrangler.jsonc`; publishing stops with a message if it's missing.
+New messages then send themselves right away, and an hourly run picks up anything left. Messages written before email was on stay in the Outbox. To stop sending, delete the two secrets. Once it's on, add to `../prototype/privacy.html` that Google sends the emails, and the club's address.
 
 **Passwords:** Workers Free allows 10 ms of CPU per request, too little for a proper password hash. The browser does 600,000 rounds of PBKDF2 and sends only the result, which is salted and hashed again here. The email is part of the browser's step, so changing someone's email means sending them a new password link.
 
