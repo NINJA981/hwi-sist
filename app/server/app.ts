@@ -71,7 +71,7 @@ const event = async (q: Q, id: number) => need(await q.one(EVENT + ' where e.id=
 // The waiting list moves in order: if the next team doesn't fit, nobody behind it jumps ahead.
 async function promote(q: Q, id: number, site: string) {
   const e = need(await q.one('select * from events where id=$1 for update', [id]))
-  if (!['open', 'live'].includes(e.status)) return
+  if (!['approved', 'open', 'live'].includes(e.status)) return
   let free = e.capacity - (await q.one(`select coalesce(sum(size),0)::int n from entries where event_id=$1 and status='confirmed'`, [id]))!.n
   for (const w of await q.all(`select * from entries where event_id=$1 and status='waitlisted' order by id`, [id])) {
     if (w.size > free) break

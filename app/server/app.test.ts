@@ -210,6 +210,12 @@ test('the first welcome is remembered for each person, not each device', async (
   assert.equal((await call('vol', 'POST', '/welcome')).s, 200); assert.equal((await call('vol', 'POST', '/welcome')).s, 200)
   assert.equal((await call('vol', 'GET', '/me')).d.me.welcomed, true); assert.equal((await call('mem', 'GET', '/me')).d.me.welcomed, false)
 })
+test('a seat given up after registration closes goes to the next in line', async () => {
+  const e = await openEvent(1, { team_min: 1, team_max: 1 }), one = (n: string) => call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [{ name: n, email: n + '@late.example.com' }], answers: {}, idem: crypto.randomUUID() })
+  const a = (await one('first')).d, b = (await one('second')).d; assert.equal(a.status, 'confirmed'); assert.equal(b.status, 'waitlisted')
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to: 'approved' })).s, 200); assert.equal((await call(null, 'POST', `/public/ticket/${a.tickets[0].code}/cancel`)).s, 200)
+  assert.equal((await call(null, 'GET', '/public/ticket/' + b.tickets[0].code)).d.status, 'confirmed')
+})
 test('an event can start after its registration is closed, without opening it again', async () => {
   const e = await openEvent(5, { team: 'design' }); for (const to of ['approved', 'live', 'done']) assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to })).s, 200, to)
 })
