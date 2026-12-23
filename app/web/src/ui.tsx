@@ -46,7 +46,7 @@ export function Toasts() {
 }
 
 // ---------- who's here
-export type Club = { me: Row; demo: boolean; term: string; caps: Record<string, string>; teams: Row[]; roles: Row[]; people: Row[]; events: Row[] }
+export type Club = { me: Row; demo: boolean; email: boolean; term: string; caps: Record<string, string>; teams: Row[]; roles: Row[]; people: Row[]; events: Row[] }
 export const ClubCtx = createContext<Club>(null as any)
 export const useClub = () => { const c = useContext(ClubCtx); return { ...c, top: c.me.rank <= 1, can: (k: string) => c.me.caps.includes(k) as boolean, team: (id?: string | null) => c.teams.find(t => t.id == id), person: (id?: number | null) => c.people.find(p => p.id == id) } }
 

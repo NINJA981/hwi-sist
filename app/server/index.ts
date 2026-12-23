@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createApp, headers, shell } from './app.ts'
 import { code } from './auth.ts'
 import { openLocal } from './db-local.ts'
+import { gmail } from './mail.ts'
 
 process.chdir(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
 const demo = process.argv.includes('--demo'), port = Number(process.env.PORT ?? (demo ? 8124 : 8125))
@@ -12,13 +13,14 @@ const site = process.env.SITE_URL ?? `http://localhost:${port}`, setupKey = code
 const db = await openLocal(process.env.DATA_DIR ?? (demo ? 'data/demo' : 'data/club'))
 if (demo) await (await import('./sample.ts')).fill(db)
 const ts = process.env.TURNSTILE_SITE && process.env.TURNSTILE_SECRET ? { site: process.env.TURNSTILE_SITE, secret: process.env.TURNSTILE_SECRET } : undefined
-const app = createApp(db, { site, setupKey, demo, turnstile: ts, ip: c => getConnInfo(c).remote.address ?? '?' })
+const app = createApp(db, { site, setupKey, demo, turnstile: ts, send: process.env.MAIL_URL && process.env.MAIL_KEY ? gmail(process.env.MAIL_URL, process.env.MAIL_KEY) : undefined, ip: c => getConnInfo(c).remote.address ?? '?' })
 
 app.use('*', headers)
 app.use('/app-assets/*', serveStatic({ root: './dist' }))
 const page = async (c: any) => c.html(await shell(db, await readFile('dist/index.html', 'utf8'), c.req.path, site))
 for (const p of ['/app', '/app/*', '/e', '/e/*', '/t/*', '/apply', '/verify/*']) app.get(p, page)
 app.get('/home', serveStatic({ path: '../prototype/home.html' }))
+app.get('/privacy', async c => c.html((await readFile('../prototype/privacy.html', 'utf8')).replaceAll('{{CONTACT}}', process.env.CONTACT ?? 'club@example.com')))
 app.get('/team', c => c.redirect('/team.html'))
 app.use('*', serveStatic({ root: '../prototype' }))
 

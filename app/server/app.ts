@@ -1,3 +1,4 @@
+import { BATCH, deliver, queue, type Send } from './mail.ts'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
@@ -8,7 +9,7 @@ import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
 type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; late: string; ask: string; photo: string | null; link: string; publish: boolean; welcomed: boolean; term: string; all_teams: boolean; caps: string[] }
 type Env = { Variables: { u: User } }
 type C = Context<Env>
-export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string } }
+export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string }; send?: Send }
 
 const fail = (s: 400 | 401 | 403 | 404 | 409 | 429, message: string): never => { throw new HTTPException(s, { message }) }
 const need = <T>(v: T | undefined | null, what = 'That'): T => v ?? fail(404, `${what} isn’t here. It may have been removed.`)
@@ -54,7 +55,7 @@ const inTeam = (u: User, team: string | null | undefined) => u.all_teams || (!!t
 const mustTeam = (u: User, team: string | null | undefined) => { if (!inTeam(u, team)) fail(403, 'That belongs to another team.') }
 const runs = (u: User, e: Row) => can(u, 'events.manage') && inTeam(u, e.team) || e.lead_id === u.id
 const log = (q: Q, u: User | null, action: string, kind: string, ref?: number) => q.all('insert into history(user_id,action,kind,ref) values($1,$2,$3,$4)', [u?.id ?? null, action, kind, ref ?? null])
-const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string }) => insert(q, 'outbox', m)
+const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string }) => (queue(), insert(q, 'outbox', m))
 
 export const gaps = (e: Row) => ([
   ['A one-line summary', e.summary], ['A date', e.starts_at], ['A place', e.place], ['Number of seats', e.capacity > 0],
@@ -261,7 +262,7 @@ export function createApp(db: Db, o: Opts) {
   })
   api.post('/logout', async c => { await db.all('delete from sessions where token=$1', [sha(getCookie(c, 'hwi')!)]); deleteCookie(c, 'hwi', { path: '/' }); return c.json({ ok: true }) })
   api.get('/me', async c => c.json({
-    me: c.var.u, demo: !!o.demo, term: await setting('term'), caps: CAPS, teams: await db.all('select * from teams order by pos,id'), roles: await db.all('select id,name,rank from roles order by rank,name'),
+    me: c.var.u, demo: !!o.demo, email: !!o.send, term: await setting('term'), caps: CAPS, teams: await db.all('select * from teams order by pos,id'), roles: await db.all('select id,name,rank from roles order by rank,name'),
     people: can(c.var.u, 'club.view') ? await db.all('select id,name,team,title from users where active order by name') : [{ id: c.var.u.id, name: c.var.u.name, team: c.var.u.team, title: c.var.u.title }],
     events: can(c.var.u, 'club.view') ? await db.all(`select id,title,status from events where status not in('cancelled') order by id desc limit 100`) : [],
   }))
@@ -631,6 +632,11 @@ export function createApp(db: Db, o: Opts) {
   api.patch('/outbox/:id', async c => { await letters(c, [num(c)]); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
   api.delete('/outbox/:id', async c => { await letters(c, [num(c)]); const m = need(await db.one('delete from outbox where id=$1 returning subject', [num(c)]), 'That message'); await log(db, c.var.u, `Deleted the message “${m.subject}”`, 'outbox'); return c.json({ ok: true }) })
   api.post('/outbox/sent', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(500), sent: z.boolean() })); await letters(c, b.ids); await db.all(`update outbox set status=$2,sent_at=case when $2='sent' then now() end where id=any($1::int[])`, [b.ids, b.sent ? 'sent' : 'waiting']); return c.json({ ok: true }) })
+  api.post('/outbox/send', async c => {
+    must(c.var.u, 'outbox.send'); if (!o.send) fail(409, 'Email isn’t connected yet.')
+    const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(BATCH) })); await letters(c, b.ids)
+    return c.json(await deliver(db, o.send!, b.ids).catch(() => fail(409, 'The email service didn’t answer. Try again in ten minutes.')))
+  })
   api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {

@@ -7,6 +7,8 @@
   // Run next to the database (Singapore), because each page asks it several questions.
   "placement": { "region": "aws:ap-southeast-1" },
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "784a616396144240aa87fc3583b69e41" }],
+  // Once an hour, send any email that's still waiting. More often would keep the free database awake all day.
+  "triggers": { "crons": ["7 * * * *"] },
   "observability": { "enabled": true },
   "vars": { "SITE_URL": "https://hwi-sist.saicharan312008.workers.dev", "TURNSTILE_SITE": "0x4AAAAAAG7ikMmd2uzFM-I0" }
 }

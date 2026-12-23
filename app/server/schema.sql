@@ -55,6 +55,7 @@ create table if not exists sponsors(id serial primary key, name text not null, c
 create table if not exists library(id serial primary key, title text not null, url text not null, kind text not null default 'Guide', team text references teams(id), note text not null default '', created_by int references users(id), created_at timestamptz not null default now());
 create table if not exists handover(id serial primary key, title text not null, term text not null, team text references teams(id), does text not null default '', lives text not null default '', unfinished text not null default '', created_by int references users(id), created_at timestamptz not null default now());
 create table if not exists outbox(id serial primary key, name text not null, email text not null, subject text not null, body text not null, kind text not null, status text not null default 'waiting' check(status in('waiting','sent')), created_at timestamptz not null default now(), sent_at timestamptz);
+alter table outbox add column if not exists claimed_at timestamptz, add column if not exists tries int not null default 0;
 create table if not exists history(id serial primary key, user_id int references users(id), action text not null, kind text not null, ref int, created_at timestamptz not null default now());
 create index if not exists hist on history(id desc);
 create index if not exists ent on entries(event_id,status,id);

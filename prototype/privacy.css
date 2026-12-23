@@ -1,0 +1,5 @@
+.priv .yel{padding-block:clamp(48px,9vh,110px) clamp(40px,7vh,80px)}.priv .white{padding-block:clamp(20px,4vw,56px) clamp(56px,8vw,110px)}
+.priv .row{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:14px var(--gap);padding-block:clamp(28px,3.4vw,48px);border-top:1px solid #dcdce2}.priv .row:first-child{border:0}
+.priv .row h2{font-size:clamp(22px,2.2vw,32px);line-height:1.15;margin:0}.priv .row p{max-width:62ch;margin:0;font-size:18px;line-height:1.6;overflow-wrap:anywhere}.priv .row p+p{margin-top:14px}
+@media(max-width:760px){.priv .row{grid-template-columns:minmax(0,1fr)}}
+.priv .yel .lead{margin-top:24px}
