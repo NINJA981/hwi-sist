@@ -398,6 +398,8 @@ test('only the crew app can be installed, and what it points at exists', async (
   for (const p of ['/app', '/app/events/1']) { const h = await page(p); assert.match(h, /rel="manifest"/); assert.match(h, /viewport-fit=cover/) }
   for (const p of ['/apply', '/e', '/t/x', '/my']) assert.doesNotMatch(await page(p), /rel="manifest"/)
   const m = JSON.parse(readFileSync('../prototype/app.webmanifest', 'utf8')); for (const f of [...m.icons.map((i: any) => i.src), '/sw.js', '/offline.html', '/vendor/anybody.woff2']) assert.ok(existsSync('../prototype' + f), f)
+  assert.equal(m.scope, '/', 'public pages open inside the installed app, without a browser bar')
+  assert.match(await page('/app'), /id="splash"/); assert.doesNotMatch(await page('/e'), /id="splash"/, 'the opening screen is only for opening the app')
 })
 
 test('a page lists only the code and questions its address needs', async () => {

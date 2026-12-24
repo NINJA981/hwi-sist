@@ -55,6 +55,8 @@ function App() {
   useEffect(() => { if (club && here == 'yes') rest(NAV.map(n => n[0] || 'today').filter(n => club.me.caps.includes('club.view') || ['today', 'events', 'people'].includes(n))) }, [club?.me.id, here])
   // the door is where the Wi-Fi is worst, so the code reader is fetched before anyone taps Scan
   useEffect(() => { if (path[3] == 'checkin' || path[3] == 'counter') import('jsqr').catch(() => {}) }, [path[3]])
+  // public pages sit on yellow and the crew app on white. Without this, a short crew page opened from a public one was half yellow.
+  useEffect(() => { document.documentElement.style.background = inApp ? '' : '#fac800' }, [inApp])
   useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
   useEffect(() => { if (!inApp || path[1] == 'invite' || ready && here != 'wait') opened() }, [inApp, ready, here])
   if (here == 'yes') shown.current = !inApp ? <Open path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}>{hello ? <Hello key={club.me.id} done={() => setGreeted(true)} /> : <Shell path={path} />}</ClubCtx.Provider> : <Door />

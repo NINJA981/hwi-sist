@@ -169,3 +169,8 @@ nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1
 @media(max-width:480px){.rings div{font-size:10px}}.how li{text-wrap:balance}.ft a{display:inline-block;padding-block:4px}
 /* moving to another page keeps the logo in place instead of blinking */
 @media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}nav .logo{view-transition-name:logo}
+/* the footer holds what the menu at the top doesn't: two short columns on a phone, address last */
+footer .fl{display:grid;gap:2px 28px;align-content:start}footer .fl a{display:flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none}footer .fl a:hover{text-decoration:underline}
+@media(min-width:761px){footer .ft.ft{grid-template-columns:minmax(0,1fr) minmax(0,auto) auto;gap:clamp(28px,5vw,80px);align-items:end}footer .fl{grid-template-columns:auto auto}footer .fa{max-width:36ch;margin:0}footer .fb{margin:0}}
+@media(max-width:760px){footer.ink{padding-block:44px calc(28px + env(safe-area-inset-bottom))}footer .ft.ft{display:grid;grid-template-columns:minmax(0,1fr);gap:26px}footer .ft>div:first-child{display:flex;align-items:center;gap:18px}footer .fm{width:60px;height:auto;margin:0}footer .fb{margin:0;font-size:22px;line-height:1.1}
+footer .fl{grid-template-columns:auto auto;justify-content:space-between;order:1;border-block:1px solid #ffffff3d;padding-block:10px;font-size:16px}footer .fl a{padding:0}footer .fa{order:2;margin:0;font-size:14px;line-height:1.55;color:#c9c9d1}}
