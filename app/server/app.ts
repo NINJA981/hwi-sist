@@ -23,7 +23,20 @@ const Email = z.string().trim().toLowerCase().pipe(z.email('That email doesn’t
 const Link = z.union([z.literal(''), z.url({ protocol: /^https$/, error: 'Use a full link that starts with https://' }).max(500)])
 const Team = z.string().max(40).nullable()
 const Pass = z.string().regex(KEY, 'Refresh the page and try again.')
-const Questions = z.array(z.strictObject({ label: R(200), type: z.enum(['short', 'long', 'choice']), options: z.array(R(100)).max(20).optional(), required: z.boolean() })).max(20)
+/** note shows text and asks nothing. per 'person' asks it of each person in a team. Answers are kept under the label, so labels can't repeat. */
+const QTYPES = ['short', 'long', 'choice', 'many', 'yes', 'email', 'phone', 'number', 'date', 'url', 'note'] as const
+const Questions = z.array(z.strictObject({ label: R(200), type: z.enum(QTYPES), options: z.array(R(100)).max(30).optional(), required: z.boolean(), per: z.enum(['team', 'person']).optional(), hint: S(300).optional() }))
+  .max(40).refine(qs => new Set(qs.map(q => q.label.toLowerCase())).size == qs.length, 'Two questions have the same wording. Make each one different.')
+  .refine(qs => qs.every(q => !['choice', 'many'].includes(q.type) || q.options?.length), 'A pick-from-a-list question needs at least one choice.')
+const Url = Link.refine(v => v, 'Add the link.')
+const Item = z.strictObject({ title: S(200), text: S(2000), time: S(60), day: z.number().int().min(0).max(30).nullable(), image: Link, link: Link }).partial()
+const BLOCKS = ['text', 'schedule', 'people', 'faq', 'prizes', 'sponsors', 'gallery', 'links', 'contact'] as const
+const Page = z.strictObject({
+  tone: z.enum(['yellow', 'white', 'black', 'blue', 'green', 'pink']), cover: Link, hide: z.array(z.enum(['when', 'place', 'teams', 'seats', 'about'])).max(5),
+  intro: S(2000), done: S(2000), button: S(40),
+  blocks: z.array(z.strictObject({ type: z.enum(BLOCKS), title: S(120), body: S(10000), hidden: z.boolean().optional(), items: z.array(Item).max(100) })).max(30),
+}).partial()
+const Day = z.strictObject({ label: S(80), starts_at: When.refine(v => v, 'Each day needs a start time.'), ends_at: When.refine(v => v, 'Each day needs an end time.'), place: S() })
 const body = async <T extends z.ZodType>(c: Context, s: T): Promise<z.output<T>> => {
   const r = s.safeParse(await c.req.json().catch(() => fail(400, 'That request couldn’t be read.')))
   if (r.success) return r.data
@@ -31,16 +44,31 @@ const body = async <T extends z.ZodType>(c: Context, s: T): Promise<z.output<T>>
   return fail(400, `${i.path.length ? String(i.path.at(-1)).replaceAll('_', ' ') + ': ' : ''}${i.message}`)
 }
 const num = (c: Context, k = 'id') => { const n = Number(c.req.param(k)); return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : fail(404, 'Not found.') }
-const answersFor = (qs: any[], given: Record<string, string>) => {
-  const out: Record<string, string> = {}
+const SHAPE: Record<string, [RegExp, string]> = {
+  email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'needs an email address'], phone: [/^\+?[0-9][0-9 ()-]{6,19}$/, 'needs a phone number'], number: [/^-?\d+(\.\d+)?$/, 'needs a number'],
+  date: [/^\d{4}-\d{2}-\d{2}$/, 'needs a date'], url: [/^https?:\/\/\S+\.\S+$/, 'needs a full link, starting with https://'],
+}
+/** Checks answers against the questions. who: 'team' for the questions asked once, 'person' for those asked of everyone. A many-choice answer is one choice per line. */
+const answersFor = (qs: any[], given: Record<string, string> = {}, who: 'team' | 'person' = 'team', name = '') => {
+  const out: Record<string, string> = {}, of = name ? ` (${name})` : ''
   for (const q of qs) {
-    const v = (given[q.label] ?? '').trim()
-    if (q.required && !v) fail(400, `“${q.label}” needs an answer.`)
-    if (v && q.type == 'choice' && !q.options?.includes(v)) fail(400, `Pick one of the options for “${q.label}”.`)
+    if (q.type == 'note' || (q.per == 'person') != (who == 'person')) continue
+    let v = String(given[q.label] ?? '').trim()
+    if (q.type == 'many') { const pick = new Set(v.split('\n').map(x => x.trim()).filter(Boolean)); if ([...pick].some(x => !q.options?.includes(x))) fail(400, `Pick from the options for “${q.label}”${of}.`); v = q.options.filter((x: string) => pick.has(x)).join('\n') }
+    if (q.type == 'yes' && v && v != 'Yes') fail(400, `“${q.label}”${of} can only be ticked.`)
+    if (q.required && !v) fail(400, `“${q.label}”${of} needs an answer.`)
+    if (v && q.type == 'choice' && !q.options?.includes(v)) fail(400, `Pick one of the options for “${q.label}”${of}.`)
+    if (v && SHAPE[q.type] && !SHAPE[q.type][0].test(v)) fail(400, `“${q.label}”${of} ${SHAPE[q.type][1]}.`)
+    if (v && q.type == 'date' && isNaN(+new Date(v))) fail(400, `“${q.label}”${of} needs a real date.`)
     if (v) out[q.label] = v
   }
   return out
 }
+/** A date in India, as YYYY-MM-DD, so due dates don't slip a day for people signing in from elsewhere. */
+const ist = (d: Date | string | number) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+const dayMs = 864e5
+/** Due date of a checklist task: days before the start, or after the end when negative. */
+const dueFor = (e: Row, before: number | null) => before == null || !e.starts_at ? null : ist(+new Date(before < 0 ? e.ends_at ?? e.starts_at : e.starts_at) - before * dayMs)
 // column names only ever come from the schemas in this file, never from the request
 const insert = (q: Q, t: string, o: Row) => { const k = Object.keys(o); return q.one(`insert into ${t}(${k}) values(${k.map((_, i) => '$' + (i + 1))}) returning *`, k.map(x => pack(o[x]))) as Promise<Row> }
 const update = (q: Q, t: string, id: number, o: Row) => { const k = Object.keys(o); return k.length ? q.one(`update ${t} set ${k.map((x, i) => `${x}=$${i + 2}`)} where id=$1 returning *`, [id, ...k.map(x => pack(o[x]))]) : q.one(`select * from ${t} where id=$1`, [id]) }
@@ -104,10 +132,10 @@ export async function shell(q: Q, html: string, path: string, site: string) {
   // the public pages are yellow from the first moment, not white until the code arrives
   if (/^\/(e|apply|t|verify)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
   const m = /^\/(e|apply)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
-  const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
+  const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place,page from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
   const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : 'Join the HWI SIST crew'
   const d = e ? [e.starts_at && new Date(e.starts_at).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }), e.place, e.summary].filter(Boolean).join('. ') : m[1] == 'e' ? 'Hackathons, workshops and more from the HackWithIndia chapter at Sathyabama.' : 'You don’t have to code. You do have to turn up.'
-  const og = Object.entries({ title: t, description: d, url: site + path, image: site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, v]) => `<meta property="og:${k}" content="${esc(v)}">`).join('')
+  const og = Object.entries({ title: t, description: d, url: site + path, image: e?.page?.cover || site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, v]) => `<meta property="og:${k}" content="${esc(v)}">`).join('')
   return html.replace(/<title>.*?<\/title>/s, () => `<title>${esc(t)}</title><meta name="description" content="${esc(d)}">${og}<meta name="twitter:card" content="summary_large_image">`)
 }
 
@@ -182,7 +210,7 @@ export function createApp(db: Db, o: Opts) {
     })
     await login(c, i.id); return c.json({ ok: true })
   })
-  const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
+  const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,days,page,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
   /** What the homepage needs in one go: is a round open, and which event to show. */
   pub.get('/now', async c => c.json({ now: new Date(), recruiting: !!(await setting('recruiting')), event: await db.one(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`) ?? null }))
   pub.get('/events', async c => c.json(await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)))
@@ -190,7 +218,7 @@ export function createApp(db: Db, o: Opts) {
   pub.post('/events/:slug/register', async c => {
     // A whole campus can share one address, so this limit is high on purpose.
     await slow(c, 'reg', 600); await human(c)
-    const b = await body(c, z.strictObject({ team_name: S(80), people: z.array(z.strictObject({ name: R(100), email: Email })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
+    const b = await body(c, z.strictObject({ team_name: S(80), people: z.array(z.strictObject({ name: R(100), email: Email, answers: z.record(z.string(), S(2000)).optional() })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
     const r = await db.tx(async q => {
       const e = need(await q.one(`select *, now() at_ from events where slug=$1 for update`, [c.req.param('slug')]), 'That event')
       let n = await q.one('select * from entries where event_id=$1 and idem=$2', [e.id, b.idem])
@@ -201,21 +229,21 @@ export function createApp(db: Db, o: Opts) {
         if (size < e.team_min || size > e.team_max) fail(400, e.team_max == 1 ? 'Register one person at a time.' : `Teams are ${e.team_min} to ${e.team_max} people.`)
         if (e.team_max > 1 && !b.team_name) fail(400, 'Give your team a name.')
         if (new Set(mails).size < size) fail(400, 'Everyone needs their own email.')
-        const answers = answersFor(e.questions, b.answers)
+        const answers = answersFor(e.questions, b.answers), each = b.people.map(p => answersFor(e.questions, p.answers, 'person', p.name))
         for (const m of mails) if (await q.one('select 1 from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, m])) fail(409, `${m} is already registered for this event.`)
         const used = await q.one(`select coalesce(sum(size) filter(where status='confirmed'),0)::int c, count(*) filter(where status='waitlisted')::int w from entries where event_id=$1`, [e.id])
         const status = !used!.w && used!.c + size <= e.capacity ? 'confirmed' : 'waitlisted'
         n = await insert(q, 'entries', { event_id: e.id, team_name: b.team_name, status, size, answers, idem: b.idem })
-        for (const p of b.people) {
-          const k = code(); await insert(q, 'attendees', { entry_id: n.id, event_id: e.id, ...p, code: k })
-          await mail(q, { ...p, kind: 'ticket', subject: `${status == 'confirmed' ? 'Your ticket' : 'You’re on the waiting list'}: ${e.title}`, body: `Hi ${p.name},\n\n${status == 'confirmed' ? `You’re in for ${e.title}. Bring this ticket.` : `${e.title} is full right now. You’re on the waiting list, in order.`}\n\n${o.site}/t/${k}` })
+        for (const [i, p] of b.people.entries()) {
+          const k = code(); await insert(q, 'attendees', { entry_id: n.id, event_id: e.id, name: p.name, email: p.email, answers: each[i], code: k })
+          await mail(q, { name: p.name, email: p.email, kind: 'ticket', subject: `${status == 'confirmed' ? 'Your ticket' : 'You’re on the waiting list'}: ${e.title}`, body: `Hi ${p.name},\n\n${status == 'confirmed' ? `You’re in for ${e.title}. Bring this ticket.` : `${e.title} is full right now. You’re on the waiting list, in order.`}\n\n${o.site}/t/${k}` })
         }
       }
       return { status: n.status, tickets: await q.all('select name,code from attendees where entry_id=$1 and active order by id', [n.id]) }
     })
     return c.json(r)
   })
-  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.place,e.status event_status,
+  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.place,e.days,e.status event_status,
     exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked) certificate
     from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
   pub.get('/ticket/:k', async c => { await slow(c, 'tk', 300); const { id, entry_id, event_id, ...t } = await ticket(db, c.req.param('k')); return c.json(t) })
@@ -310,7 +338,9 @@ export function createApp(db: Db, o: Opts) {
     if (!r.success) return fail(400, 'Pick a month.')
     const p = [r.data.from, r.data.to]
     return c.json([
-      ...await db.all(`select 'event' kind,id,title,starts_at as at,team from events where starts_at>=$1 and starts_at<$2 and status not in('cancelled','draft')`, p),
+      // a multi-day event shows on each of its days
+      ...await db.all(`select * from (select 'event' kind,e.id,e.title||case when jsonb_array_length(e.days)>1 then ', '||coalesce(nullif(d->>'label',''),'day '||x.n) else '' end title,coalesce((d->>'starts_at')::timestamptz,e.starts_at) at,e.team
+        from events e cross join lateral jsonb_array_elements(case when jsonb_array_length(e.days)>0 then e.days else '[{}]'::jsonb end) with ordinality x(d,n) where e.status not in('cancelled','draft')) v where at>=$1 and at<$2`, p),
       ...await db.all(`select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1 and starts_at<$2`, p),
       ...await db.all(`select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$3 and due>=left($1,10) and due<=left($2,10)`, [...p, u.id]),
       ...await db.all(`select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$3 and stage='interview' and interview_at>=$1 and interview_at<$2`, [...p, u.id]),
@@ -359,7 +389,27 @@ export function createApp(db: Db, o: Opts) {
   simple('sponsors', 'sponsors', 'the sponsor', z.strictObject({ name: R(), contact: S(), stage: z.enum(['idea', 'contacted', 'talking', 'agreed', 'received', 'declined']), amount: z.number().int().min(0).max(1e9), next_step: S(), note: S(5000), owner: Id }), 'sponsors.manage', 'x.id desc', 'sponsors.manage', false)
 
   // ---------- events
-  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000) }).partial()
+  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page }).partial()
+  /** With days listed, the event starts with the first and ends with the last. */
+  const slugFor = (t: string) => (t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
+  const span = (b: Row) => {
+    if (!b.days?.length) return
+    const d = [...b.days].sort((x, y) => +new Date(x.starts_at) - +new Date(y.starts_at))
+    for (const [i, x] of d.entries()) if (+new Date(x.ends_at) <= +new Date(x.starts_at)) fail(400, `${x.label || 'Day ' + (i + 1)} has to end after it starts.`)
+    b.days = d; b.starts_at = d[0].starts_at; b.ends_at = d.map(x => x.ends_at).reduce((m, x) => +new Date(x) > +new Date(m) ? x : m)
+  }
+  /** Adds the club's checklist as tasks, skipping any the event already has. Each is due a set number of days before (or after) the event. */
+  const checklist = async (q: Q, e: Row, u: User) => {
+    const list: Row[] = (await setting0(q, 'checklist')) ?? [], have = new Set((await q.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
+    const teams = new Set((await q.all('select id from teams where active')).map(t => t.id)); let n = 0
+    for (const i of list) if (!have.has(i.title.toLowerCase())) {
+      await insert(q, 'tasks', { title: i.title, notes: i.notes ?? '', team: teams.has(i.team) ? i.team : e.team, assignee: e.lead_id, due: dueFor(e, i.before), before: i.before, checks: (i.steps ?? []).map((t: string) => ({ t, d: false })), event_id: e.id, created_by: u.id }); n++
+    }
+    return n
+  }
+  /** Which day of the event it is in India today: the first day before it starts, the last once it's over. */
+  const today = (e: Row) => { if (!e.days?.length) return 0; const t = ist(new Date()), i = e.days.findIndex((d: Row) => ist(d.starts_at) <= t && t <= ist(d.ends_at)); return i >= 0 ? i : t < ist(e.days[0].starts_at) ? 0 : e.days.length - 1 }
+  const dayOf = (e: Row, v: unknown) => v == null || v === '' ? today(e) : Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) < Math.max(1, e.days.length) ? Number(v) : fail(400, 'That day isn’t part of this event.')
   const order = (e: Row) => {
     const t = (v: any) => v ? +new Date(v) : null
     if (t(e.ends_at) && t(e.starts_at) && t(e.ends_at)! <= t(e.starts_at)!) fail(400, 'The event has to end after it starts.')
@@ -371,10 +421,34 @@ export function createApp(db: Db, o: Opts) {
   const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
   api.get('/events', async c => c.json((await db.all(EVENT + ` where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2) order by e.starts_at desc nulls first,e.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
   api.post('/events', async c => {
-    const u = c.var.u; must(u, 'events.propose'); const b = await body(c, Ev); if (!b.title) fail(400, 'title: This can’t be empty.'); order(b)
+    const u = c.var.u; must(u, 'events.propose'); const b = await body(c, Ev); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
     if (b.team) mustTeam(u, b.team)
-    const slug = (b.title!.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
-    const e = await insert(db, 'events', { ...b, team: b.team ?? u.team, slug, lead_id: b.lead_id ?? u.id, created_by: u.id }); await log(db, u, `Started the event “${e.title}”`, 'event', e.id); return c.json(e)
+    return c.json(await db.tx(async q => {
+      const e = await insert(q, 'events', { ...b, team: b.team ?? u.team, slug: slugFor(b.title!), lead_id: b.lead_id ?? u.id, created_by: u.id })
+      const n = await checklist(q, e, u); await log(q, u, `Started the event “${e.title}”`, 'event', e.id); return { ...e, tasks: n }
+    }))
+  })
+  /** A new draft with the same page, form, seats and crew jobs, but no dates and nobody registered. */
+  api.post('/events/:id/copy', async c => {
+    const u = club(c); must(u, 'events.propose'); const e = await event(db, num(c)), team = inTeam(u, e.team) ? e.team : u.team
+    const { title, summary, about, pitch, place, capacity, team_min, team_max, questions, page } = e
+    return c.json(await db.tx(async q => {
+      const n = await insert(q, 'events', { title: (title + ' (copy)').slice(0, 120), summary, about, pitch, place, capacity, team_min, team_max, questions, page, team, slug: slugFor(title), lead_id: u.id, created_by: u.id })
+      await checklist(q, n, u); await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
+    }))
+  })
+  api.post('/events/:id/checklist', async c => {
+    const e = await boss(c), n = await db.tx(async q => { const n = await checklist(q, e, c.var.u); if (n) await log(q, c.var.u, `Added the checklist to “${e.title}”`, 'event', e.id); return n }); return c.json({ added: n })
+  })
+  /** Writes to the people registered. Ticket holders get their ticket link at the bottom. */
+  api.post('/events/:id/message', async c => {
+    const e = await boss(c), b = await body(c, z.strictObject({ to: z.enum(['seated', 'waiting', 'came', 'missed']), subject: R(150), body: R(5000) }))
+    const who = { seated: `n.status='confirmed'`, waiting: `n.status='waitlisted'`, came: 'a.checked_in_at is not null', missed: `n.status='confirmed' and a.checked_in_at is null` }[b.to]
+    const n = await db.tx(async q => {
+      const l = await q.all(`select a.name,a.email,a.code,n.status from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and ${who}`, [e.id])
+      for (const a of l) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `${e.title}: ${b.subject}`, body: `Hi ${a.name},\n\n${b.body}${a.status == 'confirmed' ? `\n\nYour ticket: ${o.site}/t/${a.code}` : ''}` })
+      await log(q, c.var.u, `Wrote to ${l.length} people registered for “${e.title}”`, 'event', e.id); return l.length
+    }); return c.json({ sent: n })
   })
   api.get('/events/:id', async c => {
     const u = c.var.u, e = await event(db, num(c)), run = runs(u, e), crew = await crewOn(u, e.id); if (!can(u, 'club.view') && !crew) fail(403, 'You’re not on the crew for this event.')
@@ -382,12 +456,14 @@ export function createApp(db: Db, o: Opts) {
       crew: await db.all('select c.user_id,c.job,u.name from event_crew c join users u on u.id=c.user_id where event_id=$1 order by u.name', [e.id]) })
   })
   api.patch('/events/:id', async c => {
-    const u = c.var.u, id = num(c), e = await boss(c), b = await body(c, Ev); order({ ...e, ...b }); if ('team' in b && b.team !== e.team) mustTeam(u, b.team)
+    const u = c.var.u, id = num(c), e = await boss(c), b = await body(c, Ev); span(b); order({ ...e, ...b }); if ('team' in b && b.team !== e.team) mustTeam(u, b.team)
     await db.tx(async q => {
       await q.one('select 1 from events where id=$1 for update', [id])
       const seats = (await event(q, id)).seats
       if (b.capacity != null && b.capacity < seats) fail(409, `${seats} people already have a seat, so it can’t go below that.`)
       const n = await update(q, 'events', id, b); if (['open', 'live'].includes(e.status) && (!n!.starts_at || !n!.place || !n!.summary)) fail(409, 'People have registered for this, so it needs a summary, date and place.')
+      // checklist tasks keep their distance from the event when it moves, unless they're finished
+      if ('starts_at' in b || 'ends_at' in b || 'days' in b) for (const t of await q.all(`select id,before from tasks where event_id=$1 and before is not null and status<>'done'`, [id])) await q.all('update tasks set due=$2 where id=$1', [t.id, dueFor(n!, t.before)])
       if (b.capacity != null) await promote(q, id, o.site); await log(q, u, `Changed “${e.title}”`, 'event', id)
     })
     return c.json({ ok: true })
@@ -414,7 +490,7 @@ export function createApp(db: Db, o: Opts) {
     await db.tx(async q => {
       await q.one('select 1 from events where id=$1 for update', [e.id])
       for (const t of ['tasks', 'money']) await q.all(`update ${t} set event_id=null where event_id=$1`, [e.id])
-      for (const t of ['feedback', 'certificates', 'attendees', 'entries', 'desk']) await q.all(`delete from ${t} where event_id=$1`, [e.id])
+      for (const t of ['visits', 'feedback', 'certificates', 'attendees', 'entries', 'desk']) await q.all(`delete from ${t} where event_id=$1`, [e.id])
       await q.all('delete from events where id=$1', [e.id]); await log(q, u, `Deleted the event “${e.title}” and its ${e.seats} registrations`, 'event')
     }); return c.json({ ok: true })
   })
@@ -422,7 +498,7 @@ export function createApp(db: Db, o: Opts) {
     const e = await boss(c), b = await body(c, z.array(z.strictObject({ user_id: z.number().int().positive(), job: S(80) })).max(300))
     await db.tx(async q => { await q.all('delete from event_crew where event_id=$1', [e.id]); for (const m of new Map(b.map(x => [x.user_id, x])).values()) await insert(q, 'event_crew', { event_id: e.id, ...m }); await log(q, c.var.u, `Set the crew for “${e.title}”`, 'event', e.id) }); return c.json({ ok: true })
   })
-  const entries = (id: number) => db.all(`select n.id,n.team_name,n.status,n.size,n.answers,n.created_at,(select json_agg(json_build_object('id',a.id,'name',a.name,'email',a.email,'in',a.checked_in_at) order by a.id) from attendees a where a.entry_id=n.id and a.active) people from entries n where event_id=$1 order by case status when 'confirmed' then 0 when 'waitlisted' then 1 else 2 end,n.id`, [id])
+  const entries = (id: number) => db.all(`select n.id,n.team_name,n.status,n.size,n.answers,n.created_at,(select json_agg(json_build_object('id',a.id,'name',a.name,'email',a.email,'in',a.checked_in_at,'answers',a.answers) order by a.id) from attendees a where a.entry_id=n.id and a.active) people from entries n where event_id=$1 order by case status when 'confirmed' then 0 when 'waitlisted' then 1 else 2 end,n.id`, [id])
   api.get('/events/:id/entries', async c => c.json(await entries((await boss(c)).id)))
   api.post('/events/:id/entries/:entry/cancel', async c => {
     const e = await boss(c); await db.tx(async q => {
@@ -454,44 +530,55 @@ export function createApp(db: Db, o: Opts) {
     }); return c.json({ ok: true })
   })
   api.get('/events/:id/export.csv', async c => {
-    const e = await boss(c), qs = e.questions.map((q: any) => q.label) as string[]
+    const e = await boss(c), asked = e.questions.filter((q: any) => q.type != 'note'), qs = asked.filter((q: any) => q.per != 'person').map((q: any) => q.label) as string[], ps = asked.filter((q: any) => q.per == 'person').map((q: any) => q.label) as string[]
     // a leading = + - @ would run as a formula when the file is opened in a spreadsheet
     const cell = (v: any) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replaceAll('"', '""')}"` }
-    const rows = [['Team', 'Status', 'Name', 'Email', 'Checked in', ...qs], ...(await entries(e.id)).flatMap(n => (n.people ?? []).map((p: any) => [n.team_name, n.status, p.name, p.email, p.in ?? '', ...qs.map(q => n.answers[q])]))]
+    const many = (v: any) => String(v ?? '').replaceAll('\n', ', ')
+    const rows = [['Team', 'Status', 'Name', 'Email', 'Checked in', ...ps, ...qs], ...(await entries(e.id)).flatMap(n => (n.people ?? []).map((p: any) => [n.team_name, n.status, p.name, p.email, p.in ?? '', ...ps.map(q => many(p.answers?.[q])), ...qs.map(q => many(n.answers[q]))]))]
     await log(db, c.var.u, `Exported the list for “${e.title}”`, 'event', e.id)
     c.header('Content-Type', 'text/csv; charset=utf-8'); c.header('Content-Disposition', `attachment; filename="${e.slug}.csv"`)
     return c.body('\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'))
   })
   api.get('/events/:id/door', async c => {
-    const e = await door(c), q = (c.req.query('q') ?? '').trim().slice(0, 60)
-    return c.json({ title: e.title, status: e.status, seats: e.seats, arrived: e.arrived,
-      found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,a.checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%']),
-      recent: await db.all('select a.name,n.team_name,a.checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.checked_in_at is not null order by a.checked_in_at desc limit 8', [e.id]),
+    const e = await door(c), q = (c.req.query('q') ?? '').trim().slice(0, 60), day = dayOf(e, c.req.query('day'))
+    return c.json({ title: e.title, status: e.status, seats: e.seats, day, today: today(e), days: e.days, arrived: (await db.one('select count(*)::int n from visits where event_id=$1 and day=$2', [e.id, day]))!.n,
+      found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,(select at from visits v where v.attendee_id=a.id and v.day=$3) checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%', day]),
+      recent: await db.all('select a.name,n.team_name,v.at checked_in_at from visits v join attendees a on a.id=v.attendee_id join entries n on n.id=a.entry_id where v.event_id=$1 and v.day=$2 order by v.at desc limit 8', [e.id, day]),
       desk: await db.all('select d.*,u.name by_name from desk d left join users u on u.id=d.created_by where event_id=$1 order by status desc,d.id desc limit 50', [e.id]) })
   })
   api.post('/events/:id/checkin', async c => {
-    const e = await door(c), b = await body(c, z.strictObject({ code: R(200) })), k = b.code.split('/').pop()!.toUpperCase()
+    const e = await door(c), b = await body(c, z.strictObject({ code: R(200), day: z.number().int().min(0).nullable().optional() })), k = b.code.split('/').pop()!.toUpperCase(), day = dayOf(e, b.day)
     if (!['open', 'live'].includes(e.status)) fail(409, 'Check-in works once the event is open or live.')
-    // the "is null" check and the write are one statement, so two scanners can't both let the same ticket in
-    const hit = await db.one(`update attendees a set checked_in_at=now(),checked_in_by=$3 from entries n where n.id=a.entry_id and n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active and a.checked_in_at is null returning a.name,n.team_name`, [k, e.id, c.var.u.id])
+    // one visit per person per day is the primary key, so two scanners can't both let the same ticket in
+    const hit = await db.one(`with a as (select a.id,a.name,n.team_name from attendees a join entries n on n.id=a.entry_id where n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active),
+      v as (insert into visits(attendee_id,event_id,day,by) select id,$2,$4,$3 from a on conflict do nothing returning attendee_id)
+      update attendees x set checked_in_at=coalesce(x.checked_in_at,now()),checked_in_by=coalesce(x.checked_in_by,$3) from v join a on a.id=v.attendee_id where x.id=v.attendee_id returning a.name,a.team_name`, [k, e.id, c.var.u.id, day])
     if (hit) return c.json({ ok: true, ...hit })
-    const a = await db.one('select a.name,a.active,a.event_id,a.checked_in_at,n.status,n.team_name from attendees a join entries n on n.id=a.entry_id where a.code=$1', [k])
+    const a = await db.one('select a.name,a.active,a.event_id,(select at from visits v where v.attendee_id=a.id and v.day=$2) checked_in_at,n.status,n.team_name from attendees a join entries n on n.id=a.entry_id where a.code=$1', [k, day])
     if (!a || a.event_id !== e.id) return c.json({ ok: false, why: a ? 'This ticket is for a different event.' : 'No ticket has this code.' })
     return c.json({ ok: false, name: a.name, team_name: a.team_name, at: a.checked_in_at, why: a.checked_in_at ? 'Already checked in' : !a.active ? 'This ticket was cancelled.' : 'Still on the waiting list.' })
   })
-  api.post('/events/:id/checkin/undo', async c => { const e = await boss(c), b = await body(c, z.strictObject({ code: R(40) })); const a = need(await db.one('update attendees set checked_in_at=null,checked_in_by=null where code=$1 and event_id=$2 returning id', [b.code, e.id])); await log(db, c.var.u, `Undid a check-in at “${e.title}”`, 'attendee', a.id); return c.json({ ok: true }) })
+  api.post('/events/:id/checkin/undo', async c => {
+    const e = await boss(c), b = await body(c, z.strictObject({ code: R(40), day: z.number().int().min(0).nullable().optional() })), day = dayOf(e, b.day)
+    const a = need(await db.one('delete from visits v using attendees a where a.id=v.attendee_id and a.code=$1 and a.event_id=$2 and v.day=$3 returning a.id', [b.code, e.id, day]), 'That check-in')
+    await db.all('update attendees set checked_in_at=(select min(at) from visits where attendee_id=$1),checked_in_by=(select by from visits where attendee_id=$1 order by at limit 1) where id=$1', [a.id])
+    await log(db, c.var.u, `Undid a check-in at “${e.title}”`, 'attendee', a.id); return c.json({ ok: true })
+  })
   api.post('/events/:id/desk', async c => { const e = await door(c), b = await body(c, z.strictObject({ kind: z.enum(['help', 'incident']), body: R(2000), place: S(100) })); return c.json(await insert(db, 'desk', { ...b, event_id: e.id, created_by: c.var.u.id })) })
   api.post('/events/:id/desk/:d/close', async c => { const e = await door(c); need(await db.one(`update desk set status='closed',closed_at=now() where id=$1 and event_id=$2 returning id`, [num(c, 'd'), e.id])); return c.json({ ok: true }) })
   api.delete('/events/:id/desk/:d', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from desk where id=$1 and event_id=$2 returning id', [num(c, 'd'), e.id])); await log(db, c.var.u, `Deleted a desk note from “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.delete('/events/:id/feedback/:a', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from feedback where attendee_id=$1 and event_id=$2 returning rating', [num(c, 'a'), e.id])); await log(db, c.var.u, `Deleted a piece of feedback on “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.get('/events/:id/report', async c => {
     const e = await boss(c), one = (s: string) => db.one(s, [e.id])
-    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, tasks: await one(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`), money: await one(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`),
+    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, days: e.days,
+      by_day: await db.all('select day,count(*)::int n from visits where event_id=$1 group by day order by day', [e.id]),
+      every: e.days.length > 1 ? (await one(`select count(*)::int n from attendees a where a.event_id=$1 and a.active and (select count(*) from visits v where v.attendee_id=a.id)>=jsonb_array_length((select days from events where id=$1))`))!.n : null, tasks: await one(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`), money: await one(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`),
       desk: await one(`select count(*)::int total,count(*) filter(where kind='incident')::int incidents,count(*) filter(where status='open')::int open from desk where event_id=$1`), rating: await one('select count(*)::int n,round(avg(rating),1)::float avg from feedback where event_id=$1'), said: await db.all('select attendee_id id,rating,good,better from feedback where event_id=$1 order by created_at desc limit 100', [e.id]), certificates: await db.all('select code,name,issued_at,revoked from certificates where event_id=$1 order by name', [e.id]) })
   })
   api.post('/events/:id/certificates', async c => {
     must(c.var.u, 'certificates.issue'); const e = await event(db, num(c)); if (e.status != 'done') fail(409, 'Finish the event first. Certificates go to the people who checked in.')
-    const n = await db.tx(async q => { const who = await q.all('select a.id,a.name from attendees a left join certificates x on x.attendee_id=a.id where a.event_id=$1 and a.active and a.checked_in_at is not null and x.code is null', [e.id]); for (const a of who) await q.all('insert into certificates(code,attendee_id,event_id,name,issued_by) values($1,$2,$3,$4,$5)', [code(10), a.id, e.id, a.name, c.var.u.id]); if (who.length) await log(q, c.var.u, `Issued ${who.length} certificates for “${e.title}”`, 'event', e.id); return who.length })
+    const every = (await c.req.json().catch(() => ({})) as Row)?.every === true ? Math.max(1, e.days.length) : 1
+    const n = await db.tx(async q => { const who = await q.all('select a.id,a.name from attendees a left join certificates x on x.attendee_id=a.id where a.event_id=$1 and a.active and a.checked_in_at is not null and x.code is null and (select count(*) from visits v where v.attendee_id=a.id)>=$2', [e.id, every]); for (const a of who) await q.all('insert into certificates(code,attendee_id,event_id,name,issued_by) values($1,$2,$3,$4,$5)', [code(10), a.id, e.id, a.name, c.var.u.id]); if (who.length) await log(q, c.var.u, `Issued ${who.length} certificates for “${e.title}”`, 'event', e.id); return who.length })
     return c.json({ issued: n })
   })
   api.get('/certificates', async c => { must(c.var.u, 'certificates.issue'); return c.json(await db.all('select x.*,e.title from certificates x join events e on e.id=x.event_id order by issued_at desc,x.name limit 1000')) })
@@ -608,7 +695,7 @@ export function createApp(db: Db, o: Opts) {
     await db.tx(async q => {
       await q.all('select pg_advisory_xact_lock(1)')
       await q.all(`update history set action=action||' (by '||$2||')',user_id=null where user_id=$1`, [p.id, p.name])
-      for (const [t, k] of [['events', 'lead_id'], ['events', 'created_by'], ['attendees', 'checked_in_by'], ['desk', 'created_by'], ['certificates', 'issued_by'], ['meetings', 'created_by'], ['tasks', 'assignee'], ['tasks', 'created_by'], ['posts', 'created_by'], ['applicants', 'interviewer'], ['applicants', 'proposed_by'], ['money', 'created_by'], ['money', 'decided_by'], ['sponsors', 'owner'], ['sponsors', 'created_by'], ['library', 'created_by'], ['handover', 'created_by']]) await q.all(`update ${t} set ${k}=null where ${k}=$1`, [p.id])
+      for (const [t, k] of [['events', 'lead_id'], ['events', 'created_by'], ['attendees', 'checked_in_by'], ['visits', 'by'], ['desk', 'created_by'], ['certificates', 'issued_by'], ['meetings', 'created_by'], ['tasks', 'assignee'], ['tasks', 'created_by'], ['posts', 'created_by'], ['applicants', 'interviewer'], ['applicants', 'proposed_by'], ['money', 'created_by'], ['money', 'decided_by'], ['sponsors', 'owner'], ['sponsors', 'created_by'], ['library', 'created_by'], ['handover', 'created_by']]) await q.all(`update ${t} set ${k}=null where ${k}=$1`, [p.id])
       for (const t of ['comments', 'reviews', 'users']) await q.all(`delete from ${t} where ${t == 'users' ? 'id' : 'user_id'}=$1`, [p.id])
       if (!(await q.one(TOP))) fail(409, 'The club always needs a president or vice president who can sign in.')
       await log(q, u, `Deleted ${p.name} from the crew`, 'person')
@@ -640,8 +727,8 @@ export function createApp(db: Db, o: Opts) {
   api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {
-    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12) }).partial())
-    for (const [k, v] of Object.entries(b)) { must(u, k == 'term' ? 'settings.manage' : 'recruit.decide'); await db.all('update settings set value=$2 where key=$1', [k, JSON.stringify(v)]) }
+    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20) })).max(40) }).partial())
+    for (const [k, v] of Object.entries(b)) { must(u, k == 'term' || k == 'checklist' ? 'settings.manage' : 'recruit.decide'); await db.all('update settings set value=$2 where key=$1', [k, JSON.stringify(v)]) }
     await log(db, u, b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })
   })
   const Caps = z.array(z.enum(Object.keys(CAPS) as [string, ...string[]]))

@@ -49,6 +49,27 @@ const ROLES: [string, string, number, boolean, string[]][] = [
 ]
 const TEAMS = [['content', 'Social Media & Content', '#2747f5', '#ffffff'], ['design', 'Design & Editing', '#dc2a12', '#ffffff'], ['tech', 'Technical', '#007d52', '#ffffff'], ['events', 'Event Management', '#7a2ff0', '#ffffff'], ['pr', 'Sponsorship & PR', '#ff7ab8', '#09090b']]
 
+/** What every event needs before it can happen and after it ends. Each new event gets these as tasks; Club, Settings changes the list.
+ * before: days before the start it's due, negative for days after the end, null for no date. */
+export const CHECKLIST = [
+  { title: 'Write the event proposal', team: 'events', before: 30, notes: 'What it is, who it’s for, the format, the date, the place, a rough budget and who runs what. This is what gets the event approved.', steps: ['Purpose and audience', 'Format and schedule', 'Rough budget', 'Crew and who leads each part'] },
+  { title: 'Get permission from the college', team: 'events', before: 25, notes: 'A signed permission letter or circular from the department, and the faculty coordinator on board.', steps: ['Letter drafted', 'Signed by the HOD or dean', 'Faculty coordinator confirmed'] },
+  { title: 'Book the venue', team: 'events', before: 21, notes: 'Room, seats, projector, power points and Wi-Fi, for every day of the event.', steps: [] },
+  { title: 'Ask for a budget', team: 'events', before: 21, notes: 'Add it under Money, tied to this event, so spending can be tracked.', steps: [] },
+  { title: 'Reach out to sponsors and partners', team: 'pr', before: 21, notes: '', steps: [] },
+  { title: 'Make the brochure and poster', team: 'design', before: 14, notes: 'Brochure for the college and partners, poster and story sizes for social media.', steps: ['Brochure', 'Poster', 'Instagram story'] },
+  { title: 'Fill in the public page and registration form', team: 'events', before: 14, notes: 'Under the event: Page for what people see, Form for what we ask them.', steps: ['Summary and description', 'Schedule', 'Registration questions', 'Seats and registration dates'] },
+  { title: 'Announce it', team: 'content', before: 10, notes: 'Social media, WhatsApp groups and class representatives, with the registration link.', steps: [] },
+  { title: 'Assign the crew and their jobs', team: 'events', before: 5, notes: 'Only assigned crew can check people in.', steps: [] },
+  { title: 'Arrange food, sound, power and Wi-Fi', team: 'tech', before: 3, notes: '', steps: [] },
+  { title: 'Get the certificates ready', team: 'design', before: 3, notes: 'Certificates are issued from the Report tab once the event is finished.', steps: [] },
+  { title: 'Remind everyone who registered', team: 'content', before: 1, notes: 'Use “Write to everyone” on the Registrations tab.', steps: [] },
+  { title: 'Take photos during the event', team: 'content', before: 0, notes: 'Wide shots of the room, people at work, and the winners. Geotagged photos help the report.', steps: [] },
+  { title: 'Write the event report', team: 'events', before: -3, notes: 'Attendance, photos, feedback, spending and what we learned. The Report tab has the numbers.', steps: ['Attendance and photos', 'Feedback summary', 'What we learned', 'Sent to the faculty coordinator'] },
+  { title: 'Post the recap', team: 'content', before: -3, notes: '', steps: [] },
+  { title: 'Settle the money and upload receipts', team: 'events', before: -7, notes: 'Every expense claimed under Money, with its receipt.', steps: [] },
+]
+
 /** Roles, teams and settings a new club starts with. Safe to run again: it never overwrites. */
 export async function seed(d: Q) {
   for (const [id, name, rank, at, caps] of ROLES) await d.all('insert into roles(id,name,rank,all_teams,caps) values($1,$2,$3,$4,$5) on conflict do nothing', [id, name, rank, at, JSON.stringify(caps)])
@@ -57,6 +78,7 @@ export async function seed(d: Q) {
     term: '2026–27', recruiting: false,
     form: [{ label: 'Why do you want to join?', type: 'long', required: true }, { label: 'Something you made, fixed or organised', type: 'long', required: false }],
     rubric: ['Curiosity', 'Follow-through', 'Works with people', 'Skill for the role'],
+    checklist: CHECKLIST,
   }
   for (const [k, v] of Object.entries(defaults)) await d.all('insert into settings values($1,$2) on conflict do nothing', [k, JSON.stringify(v)])
 }

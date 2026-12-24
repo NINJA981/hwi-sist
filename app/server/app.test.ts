@@ -219,3 +219,72 @@ test('a seat given up after registration closes goes to the next in line', async
 test('an event can start after its registration is closed, without opening it again', async () => {
   const e = await openEvent(5, { team: 'design' }); for (const to of ['approved', 'live', 'done']) assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to })).s, 200, to)
 })
+
+test('a new event comes with the club checklist, and its due dates follow the event', async () => {
+  const start = new Date(Date.now() + 40 * 864e5).toISOString(), e = (await call('pres', 'POST', '/events', { title: 'Checklist event', starts_at: start, team: 'events' })).d
+  assert.ok(e.tasks >= 10, 'the checklist became tasks')
+  const mine = async () => (await call('pres', 'GET', '/tasks')).d.filter((t: any) => t.event_id == e.id)
+  const t = (await mine()).find((x: any) => x.title == 'Book the venue')
+  assert.equal(t.due, new Date(+new Date(start) - 21 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
+  assert.equal(t.assignee, ids.pres, 'the person in charge holds them until they hand them out')
+  const later = new Date(+new Date(start) + 7 * 864e5).toISOString()
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { starts_at: later })).s, 200)
+  assert.equal((await mine()).find((x: any) => x.title == 'Book the venue').due, new Date(+new Date(later) - 21 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checklist`)).d.added, 0, 'adding it again adds nothing twice')
+  // approved, then the date falls through: it can still be changed, or cleared until it's confirmed
+  for (const to of ['proposed', 'approved']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { title: 'Checklist event, renamed', place: 'Hall 2' })).s, 200)
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { days: [], starts_at: null, ends_at: null })).s, 200)
+  const n = (await call('pres', 'GET', '/events/' + e.id)).d; assert.equal(n.starts_at, null); assert.equal(n.title, 'Checklist event, renamed')
+  assert.equal((await mine()).find((x: any) => x.title == 'Book the venue').due, null, 'no date, no due date')
+  const copy = (await call('pres', 'POST', `/events/${e.id}/copy`)).d; assert.equal(copy.status, 'draft'); assert.notEqual(copy.slug, n.slug)
+})
+
+test('a multi-day event spans its days, and each day has its own check-in', async () => {
+  const t0 = Date.now(), d = (h: number) => new Date(t0 + h * 36e5).toISOString()
+  assert.equal((await call('pres', 'POST', '/events', { title: 'Bad days', days: [{ label: '', place: '', starts_at: d(50), ends_at: d(49) }] })).s, 400)
+  const e = await openEvent(10, { starts_at: undefined, days: [{ label: 'Day two', place: '', starts_at: d(72), ends_at: d(80) }, { label: 'Day one', place: 'Lab', starts_at: d(48), ends_at: d(56) }] })
+  const v = (await call('pres', 'GET', '/events/' + e.id)).d
+  assert.equal(v.days[0].label, 'Day one', 'days are kept in order'); assert.equal(+new Date(v.starts_at), +new Date(d(48))); assert.equal(+new Date(v.ends_at), +new Date(d(80)))
+  const k = (await reg(e.slug, ['twoday'])).d.tickets[0].code
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checkin`, { code: k, day: 0 })).d.ok, true)
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checkin`, { code: k, day: 0 })).d.why, 'Already checked in')
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checkin`, { code: k, day: 1 })).d.ok, true, 'the next day is a new check-in')
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checkin`, { code: k, day: 5 })).s, 400)
+  assert.equal((await call('pres', 'GET', `/events/${e.id}/door?day=1`)).d.arrived, 1)
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/checkin/undo`, { code: k, day: 1 })).s, 200)
+  const r = (await call('pres', 'GET', `/events/${e.id}/report`)).d; assert.deepEqual(r.by_day, [{ day: 0, n: 1 }]); assert.equal(r.every, 0); assert.equal(r.arrived, 1)
+})
+
+test('the form asks what the crew set, of the team or of each person, and checks the answers', async () => {
+  const questions = [{ label: 'Department', type: 'short', required: true, per: 'person' }, { label: 'Phone', type: 'phone', required: true }, { label: 'Tracks', type: 'many', options: ['AI', 'Web'], required: false }, { label: 'Rules', type: 'yes', required: true }, { label: 'Read this', type: 'note', required: false }]
+  assert.equal((await call('pres', 'POST', '/events', { title: 'Twice', questions: [questions[0], questions[0]] })).s, 400, 'the same question twice is refused')
+  const e = await openEvent(10, { team_min: 2, team_max: 3, questions }), people = (dep?: string) => ['f1', 'f2'].map(n => ({ name: n, email: n + '@example.com', answers: dep ? { Department: dep } : {} }))
+  const go = (answers: object, dep?: string) => call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: 'Formers', people: people(dep), answers, idem: randomUUID() })
+  assert.equal((await go({ Phone: '+91 98765 43210', Rules: 'Yes' })).s, 400, 'each person needs a department')
+  assert.equal((await go({ Phone: 'call me', Rules: 'Yes' }, 'CSE')).s, 400, 'a phone question needs a phone number')
+  assert.equal((await go({ Phone: '+91 98765 43210', Rules: 'Yes', Tracks: 'AI\nCooking' }, 'CSE')).s, 400)
+  assert.equal((await go({ Phone: '+91 98765 43210', Tracks: 'AI' }, 'CSE')).s, 400, 'the rules have to be ticked')
+  assert.equal((await go({ Phone: '+91 98765 43210', Rules: 'Yes', Tracks: 'Web\nAI' }, 'CSE')).d.status, 'confirmed')
+  const n = (await call('pres', 'GET', `/events/${e.id}/entries`)).d[0]
+  assert.equal(n.answers.Tracks, 'AI\nWeb', 'choices are kept in the order they were offered'); assert.equal(n.people[0].answers.Department, 'CSE')
+  assert.match((await call('pres', 'GET', `/events/${e.id}/export.csv`)).d, /"Department".*"CSE"/s)
+})
+
+test('the public page is the crew’s to shape, with safe links only', async () => {
+  const e = await openEvent(5)
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { page: { cover: 'http://example.com/x.jpg' } })).s, 400)
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { page: { blocks: [{ type: 'links', title: '', body: '', items: [{ title: 'x', link: 'javascript:alert(1)' }] }] } })).s, 400)
+  const page = { tone: 'black', cover: 'https://example.com/x.jpg', hide: ['seats'], blocks: [{ type: 'faq', title: 'FAQ', body: '', items: [{ title: 'Food?', text: 'Yes.' }] }] }
+  assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { page })).s, 200)
+  assert.deepEqual((await call(null, 'GET', '/public/events/' + e.slug)).d.page, page)
+  assert.equal((await call('mem', 'PATCH', '/events/' + e.id, { page })).s, 403)
+})
+
+test('the crew can write to everyone with a seat', async () => {
+  const e = await openEvent(1); await reg(e.slug, ['seat1']); await reg(e.slug, ['wait1'])
+  const r = await call('pres', 'POST', `/events/${e.id}/message`, { to: 'seated', subject: 'Bring a laptop', body: 'See you there.' }); assert.equal(r.d.sent, 1)
+  const m = (await call('pres', 'GET', '/outbox')).d, all = Array.isArray(m) ? m : m.list ?? m.waiting ?? []
+  assert.ok(JSON.stringify(all).includes('Bring a laptop'))
+  assert.equal((await call('vol', 'POST', `/events/${e.id}/message`, { to: 'seated', subject: 'x', body: 'y' })).s, 403)
+})

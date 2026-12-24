@@ -64,3 +64,15 @@ create index if not exists sess_user on sessions(user_id);
 create index if not exists att_entry on attendees(entry_id);
 create index if not exists att_event on attendees(event_id);
 create index if not exists task_who on tasks(assignee) where status<>'done';
+
+-- days: a multi-day event lists each day [{label,starts_at,ends_at,place}]; starts_at and ends_at then span all of them.
+-- page: how the public page looks, set by the crew {tone,cover,hide,intro,done,blocks:[{type,title,body,items}]}
+alter table events add column if not exists days jsonb not null default '[]', add column if not exists page jsonb not null default '{}';
+-- answers to the questions asked of each person in a team, as opposed to the team as a whole
+alter table attendees add column if not exists answers jsonb not null default '{}';
+-- before: how many days before the event a checklist task is due (negative is after it). Due dates follow the event when it moves.
+alter table tasks add column if not exists before int;
+-- one row per person per day they came; day is the index in events.days, 0 for a one-day event
+create table if not exists visits(attendee_id int not null references attendees(id) on delete cascade, event_id int not null references events(id), day int not null default 0, at timestamptz not null default now(), by int references users(id), primary key(attendee_id,day));
+create index if not exists visit_event on visits(event_id,day);
+insert into visits(attendee_id,event_id,day,at,by) select id,event_id,0,checked_in_at,checked_in_by from attendees where checked_in_at is not null on conflict do nothing;
