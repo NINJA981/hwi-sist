@@ -52,6 +52,8 @@ function App() {
   const hello = !!club && !greeted && (!club.me.welcomed ? path[path.length - 1] != 'checkin' : path.length == 1 && !u.search && !seenToday(club.me.id))
   useEffect(() => { if (club?.me.welcomed && path.length > 1) sawToday(club.me.id) }, [club, path.length])
   const load = () => api('/me').then(set, () => set(null)).finally(() => setReady(true))
+  // public pages sit on yellow and the crew app on white. Without this, a short crew page opened from a public one was half yellow.
+  useEffect(() => { document.documentElement.style.background = inApp ? '' : '#fac800' }, [inApp])
   useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
   useEffect(() => { if (!inApp || ready || path[1] == 'invite') opened() }, [inApp, ready])
   return <>{!inApp ? <Public path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}>{hello ? <Welcome key={club.me.id} done={() => setGreeted(true)} /> : <Shell path={path} />}</ClubCtx.Provider> : <Door />}<Toasts /></>
