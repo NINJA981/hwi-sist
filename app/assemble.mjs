@@ -1,4 +1,5 @@
 // Puts the public story, the team page and the built app into one folder for the host.
+import { createHash } from 'node:crypto'
 import { cpSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 const CSP = readFileSync('server/app.ts', 'utf8').match(/export const CSP = "(.*)"/)[1]
 rmSync('public', { recursive: true, force: true })
@@ -17,4 +18,9 @@ const yes = JSON.parse(readFileSync('public-names.json', 'utf8'))
 // shared links need full addresses for the picture and the page
 const site = readFileSync('wrangler.jsonc', 'utf8').match(/"SITE_URL": "([^"]+)"/)[1]
 for (const f of ['index', 'home', 'team']) { const p = `public/${f}.html`; writeFileSync(p, readFileSync(p, 'utf8').replace(/(property="og:(?:url|image)" content=")\//g, `$1${site}/`)) }
-writeFileSync('public/_headers', `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n/app-assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`)
+// The hand-written pages get each file's fingerprint in its address, so a phone can keep the file for a week and still sees a change at once
+const SITE = ['style.css', 'home.css', 'team.css', 'privacy.css', 'seen.js', 'story.js', 'home.js', 'team.js', 'team-data.js', 'crew.js', 'scrollbar.js'], print = f => createHash('sha256').update(readFileSync('public/' + f)).digest('hex').slice(0, 10)
+for (const f of ['index', 'home', 'team', 'privacy']) { const p = `public/${f}.html`; writeFileSync(p, readFileSync(p, 'utf8').replace(/(href|src)="\/?([\w-]+\.(?:css|js)|vendor\/[\w.-]+\.js)"/g, (all, a, n) => { if (!SITE.includes(n) && !n.startsWith('vendor/')) throw new Error(`Add ${n} to SITE in assemble.mjs`); return `${a}="/${n}?${print(n)}"` })) }
+// Fonts and icons keep their plain names, so give a changed one a new name. The offline page and its helper (sw.js) are never kept.
+const keep = (secs, ...paths) => paths.map(p => `${p}\n  Cache-Control: public, max-age=${secs}\n`).join('')
+writeFileSync('public/_headers', `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n/app-assets/*\n  Cache-Control: public, max-age=31536000, immutable\n${keep(31536000, '/vendor/*')}${keep(604800, ...SITE.map(f => '/' + f), '/icons/*', '/favicon.ico', '/apple-touch-icon.png', '/logo.svg', '/og.png')}`)

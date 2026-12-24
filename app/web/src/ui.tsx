@@ -12,9 +12,10 @@ export const useOpen = (key: string): [number | null, (id: number | null) => voi
 // ---------- server
 let version = 0; const vs = new Set<() => void>()
 export const refresh = () => { version++; vs.forEach(f => f()) }
+// Only changes carry x-hwi. A plain read matches what the page's <link rel=preload> already asked for, so it isn't asked twice.
 export async function api<T = any>(path: string, method = 'GET', body?: unknown, extra: Record<string, string> = {}): Promise<T> {
   let r: Response
-  try { r = await fetch('/api' + path, { method, headers: { 'x-hwi': '1', ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
+  try { r = await fetch('/api' + path, { method, headers: { ...(method == 'GET' ? {} : { 'x-hwi': '1' }), ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
   const d = await r.json().catch(() => null)
   if (r.status == 401 && !path.startsWith('/public')) { dispatchEvent(new Event('signed-out')) }
   if (!r.ok) throw new Error(d?.error ?? 'Something broke. Try again.')

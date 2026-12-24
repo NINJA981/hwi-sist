@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import QRCode from 'qrcode'
+import { lib } from './parts'
 import { useHuman } from './human'
 import { first } from './hello'
 import { A, Busy, Copy, Empty, Form, Load, Panel, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Row } from './ui'
@@ -13,7 +13,7 @@ const SKILLS = ['Frontend', 'Backend', 'Mobile', 'Design', 'AI and data', 'Hardw
 // ---------- the big screen, for a projector
 export function Screen({ slug }: { slug: string }) {
   const q = useApi('/public/live/' + encodeURIComponent(slug), 5000), now = useNow(q.data?.now), [full, setFull] = useState(false), [qr, setQr] = useState(''), box = useRef<HTMLDivElement>(null)
-  useEffect(() => { QRCode.toDataURL(location.origin + '/e/' + slug, { margin: 2, width: 900 }).then(setQr) }, [slug])
+  useEffect(() => { lib(() => import('qrcode')).then(m => m.default.toDataURL(location.origin + '/e/' + slug, { margin: 2, width: 900 })).then(setQr, () => {}) }, [slug])
   useEffect(() => { const f = () => setFull(!!document.fullscreenElement); document.addEventListener('fullscreenchange', f)
     // keeps the laptop from going to sleep in the middle of the event
     let lock: any; const hold = () => { if (!document.hidden) (navigator as any).wakeLock?.request('screen').then((l: any) => { lock = l }, () => {}) }; hold(); document.addEventListener('visibilitychange', hold)

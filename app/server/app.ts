@@ -1,7 +1,7 @@
 import { BATCH, deliver } from './mail.ts'
 import { contentRoutes, follow, plan } from './content.ts'
 import { crewDay, publicDay } from './day.ts'
-import { counterRoutes, totals } from './counter.ts'
+import { counterRoutes, TOTALS } from './counter.ts'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
@@ -94,6 +94,8 @@ const EVENT = `select e.*, t.name team_name, l.name lead_name,
  (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='waitlisted') waiting,
  (select count(*)::int from attendees a where a.event_id=e.id and active and checked_in_at is not null) arrived
  from events e left join teams t on t.id=e.team left join users l on l.id=e.lead_id`
+/** Whole events that came inside a list, with real dates again. */
+const whole = (l: Row[]) => dated(l, 'starts_at', 'ends_at', 'opens_at', 'closes_at', 'created_at', 'reminded_at')
 const event = async (q: Q, id: number) => need(await q.one(EVENT + ' where e.id=$1', [id]), 'That event')
 
 // The waiting list moves in order: if the next team doesn't fit, nobody behind it jumps ahead.
@@ -122,7 +124,7 @@ const STAGES: Record<string, string[]> = {
   proposed: ['selected', 'interview', 'rejected', 'withdrawn'], selected: [], rejected: ['new'], withdrawn: ['new'],
 }
 
-export const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+export const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
 const jpeg = (c: Context, p: Row | undefined | null, cache: string) => c.body(Uint8Array.from(atob(need(p, 'That photo').data), x => x.charCodeAt(0)), 200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': cache })
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
@@ -135,8 +137,22 @@ function calendar(t: Row, link: string) {
   return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//HWI SIST//Events//EN', ...days.flatMap((d, i) => ['BEGIN:VEVENT', `UID:${sha(t.code).slice(0, 24)}-${i}@hwi-sist`, 'DTSTAMP:' + icsTime(new Date()), 'DTSTART:' + icsTime(d.starts_at), 'DTEND:' + icsTime(d.ends_at ?? +new Date(d.starts_at) + 72e5 as any),
     'SUMMARY:' + icsText(t.title + (days.length > 1 ? `, ${d.label || 'Day ' + (i + 1)}` : '')), 'LOCATION:' + icsText(d.place || t.place || ''), 'DESCRIPTION:' + icsText('Your ticket: ' + link), 'URL:' + link, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText(t.title), 'TRIGGER:-PT2H', 'END:VALARM', 'END:VEVENT']), 'END:VCALENDAR', ''].map(icsFold).join('\r\n')
 }
+/** Which parts of the app this address draws with, and what it asks the server first. The page lists them, so the phone fetches everything at once
+ * instead of finding out about each one from the last. Every question here has to be one the page really asks, or it's asked for nothing. */
+function ahead(path: string, inside: boolean): [string[], string[]] {
+  const [a, b, d, e] = path.split('/').filter(Boolean); if (!/^[\w/-]*$/.test(path)) return [[], []]
+  if (a != 'app') return [['public', ...(a == 't' || a == 'live' ? ['qrcode'] : a == 'verify' && b ? ['cert'] : [])],
+    a == 'e' ? b ? ['public/events/' + b] : ['public/events', 'public/past'] : a == 'apply' ? ['public/apply', 'public/state'] : a == 't' && b ? ['public/ticket/' + b] : a == 'live' && b ? ['public/live/' + b] : a == 'projects' ? ['public/projects'] : a == 'verify' && b && b.toUpperCase() != 'SAMPLE' ? ['public/verify/' + b] : []]
+  if (b == 'invite') return [[], []]
+  if (!inside) return [[], ['me', 'public/state']]
+  // the daily hello opens on top of Today, so both come along
+  return [[b ?? 'welcome', ...(e == 'checkin' || e == 'counter' ? ['jsqr'] : [])], ['me', ...(!b ? ['today'] : b == 'work' && !d ? ['tasks'] : b == 'events' ? [d ? 'events/' + d : 'events'] : [])]]
+}
 /** WhatsApp and friends don't run our code, so a shared event link needs its name and date in the page itself. */
-export async function shell(q: Q, html: string, path: string, site: string) {
+export async function shell(q: Q, html: string, path: string, site: string, cookie = '') {
+  const [parts, asks] = ahead(path, /(^|;\s*)hwi=/.test(cookie))
+  html = html.replace(/<link [^>]*data-for="([^"]*)"[^>]*>/g, (l, names) => names.split(' ').some((n: string) => parts.includes(n)) ? l.replace(/ data-for="[^"]*"/, '') : '')
+    .replace('</head>', () => asks.map(a => `<link rel="preload" as="fetch" crossorigin href="/api/${a}">`).join('') + '</head>')
   // the public pages are yellow from the first moment, not white until the code arrives
   if (/^\/(e|apply|t|verify|projects|judge|find|my)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
   // only the crew app can be installed; the public pages stay an ordinary website
@@ -183,6 +199,8 @@ export function createApp(db: Db, o: Opts) {
     await db.all(`insert into sessions values($1,$2,now()+interval '14 days')`, [sha(t), id])
     setCookie(c, 'hwi', t, { httpOnly: true, sameSite: 'Lax', path: '/', maxAge: 14 * 86400, secure: o.site.startsWith('https') })
   }
+  /** One setting inside a bigger question. The name is always written here in the code. */
+  const kept = (k: string) => `(select value from settings where key='${k}')`
   const setting = async (k: string) => (await db.one('select value from settings where key=$1', [k]))?.value
 
   // ---------- open to everyone
@@ -194,7 +212,10 @@ export function createApp(db: Db, o: Opts) {
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: o.turnstile.secret, response: c.req.header('x-turnstile') ?? '', remoteip: ip(c) }) }).then(r => r.json() as Promise<{ success: boolean }>).catch(() => fail(409, 'We couldn’t check that you’re a person. Try again.'))
     if (!r.success) fail(403, 'We couldn’t check that you’re a person. Wait for the tick, then try again.')
   }
-  pub.get('/state', async c => c.json({ setup: !(await db.one('select 1 from users limit 1')), demo: !!o.demo, turnstile: o.turnstile?.site ?? null, recruiting: await setting('recruiting'), people: o.demo ? await db.all(`select u.id,u.name,r.name role from users u join roles r on r.id=u.role where u.id in(select min(id) from users where active group by role) order by r.rank`) : [] }))
+  pub.get('/state', async c => {
+    const s = (await db.one(`select exists(select 1 from users) begun,${kept('recruiting')} recruiting,${o.demo ? list('select u.id,u.name,r.name role from users u join roles r on r.id=u.role where u.id in(select min(id) from users where active group by role) order by r.rank') : `'[]'::json`} people`))!
+    return c.json({ setup: !s.begun, demo: !!o.demo, turnstile: o.turnstile?.site ?? null, recruiting: s.recruiting ?? undefined, people: s.people })
+  })
   pub.post('/setup', async c => {
     await slow(c, 'setup', 10)
     const b = await body(c, z.strictObject({ key: z.string(), name: R(100), email: Email, password: Pass, role: z.enum(['president', 'vice']).default('president') }))
@@ -229,7 +250,10 @@ export function createApp(db: Db, o: Opts) {
   })
   const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,days,page,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
   /** What the homepage needs in one go: is a round open, and which event to show. */
-  pub.get('/now', async c => c.json({ now: new Date(), recruiting: !!(await setting('recruiting')), event: await db.one(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`) ?? null }))
+  pub.get('/now', async c => {
+    const s = (await db.one(`select ${kept('recruiting')} recruiting,${list(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`)} event`))!
+    return c.json({ now: new Date(), recruiting: !!s.recruiting, event: dated(s.event, 'starts_at', 'opens_at', 'closes_at')[0] ?? null })
+  })
   pub.get('/events', async c => c.json(await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)))
   pub.get('/events/:slug', async c => c.json({ ...need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event'), now: new Date() }))
   pub.post('/events/:slug/register', async c => {
@@ -292,7 +316,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ...x, site: o.site, design: designFor(await setting('certificate'), cert) })
   })
   pub.get('/image/:v', async c => { const p = need(await db.one('select data,type from images where v=$1', [c.req.param('v')]), 'That picture'); return c.body(Uint8Array.from(atob(p.data), x => x.charCodeAt(0)), 200, { 'Content-Type': p.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable' }) })
-  pub.get('/apply', async c => c.json({ open: await setting('recruiting'), form: await setting('form'), teams: await db.all('select id,name from teams where active order by pos') }))
+  pub.get('/apply', async c => { const s = (await db.one(`select ${kept('recruiting')} open,${kept('form')} form,${list('select id,name from teams where active order by pos')} teams`))!; return c.json({ open: s.open ?? undefined, form: s.form ?? undefined, teams: s.teams }) })
   pub.post('/apply', async c => {
     await slow(c, 'apply', 60); await human(c)
     if (!(await setting('recruiting'))) fail(409, 'Recruitment is closed right now.')
@@ -318,66 +342,74 @@ export function createApp(db: Db, o: Opts) {
     c.set('u', u as User); await next()
   })
   api.post('/logout', async c => { await db.all('delete from sessions where token=$1', [sha(getCookie(c, 'hwi')!)]); deleteCookie(c, 'hwi', { path: '/' }); return c.json({ ok: true }) })
-  api.get('/me', async c => c.json({
-    me: c.var.u, demo: !!o.demo, email: !!o.send, term: await setting('term'), caps: CAPS, teams: await db.all('select * from teams order by pos,id'), roles: await db.all('select id,name,rank from roles order by rank,name'),
-    people: can(c.var.u, 'club.view') ? await db.all('select u.id,u.name,u.team,u.title,u.role,r.rank from users u join roles r on r.id=u.role where u.active order by u.name') : [{ id: c.var.u.id, name: c.var.u.name, team: c.var.u.team, title: c.var.u.title }],
-    events: can(c.var.u, 'club.view') ? await db.all(`select id,title,status from events where status not in('cancelled') order by id desc limit 100`) : [],
-  }))
+  /** A list only some may see. Anyone else gets an empty one, and the database isn't even asked. */
+  const only = (ok: boolean, sql: string) => ok ? list(sql) : `'[]'::json`
+  api.get('/me', async c => {
+    const u = c.var.u, v = can(u, 'club.view'), r = (await db.one(`select ${kept('term')} term,${list('select * from teams order by pos,id')} teams,${list('select id,name,rank from roles order by rank,name')} roles,
+      ${only(v, 'select u.id,u.name,u.team,u.title,u.role,r.rank from users u join roles r on r.id=u.role where u.active order by u.name')} people,${only(v, `select id,title,status from events where status not in('cancelled') order by id desc limit 100`)} events`))!
+    return c.json({ me: u, demo: !!o.demo, email: !!o.send, term: r.term ?? undefined, caps: CAPS, teams: r.teams, roles: r.roles, people: v ? r.people : [{ id: u.id, name: u.name, team: u.team, title: u.title }], events: r.events })
+  })
 
   // the first-time welcome, seen once per person on any device
   api.post('/welcome', async c => { await db.all('update users set welcomed_at=coalesce(welcomed_at,now()) where id=$1', [c.var.u.id]); return c.json({ ok: true }) })
 
   const APPL = `(a.interviewer=$1 or ($2 and ($3 or a.first_team=$4 or a.second_team=$4)))`
   const applArgs = (u: User) => [u.id, can(u, 'recruit.view'), u.all_teams, u.team]
-  const mineTeam = '($1::text is null or team is null or team=$1)'
+  // everything waiting on one person, asked in one go: each part is there only if their role may see it
   api.get('/today', async c => {
-    const u = c.var.u, id = u.id, v = can(u, 'club.view'), n = async (ok: boolean, sql: string, p: any[] = []) => ok ? (await db.one(sql, p))!.n as number : 0
+    const u = c.var.u, v = can(u, 'club.view'), one = (ok: boolean, sql: string) => ok ? `(${sql})` : '0'
+    const r = (await db.one(`with who as (select $1::int,$2::boolean,$3::boolean,$4::text,$5::boolean,$6::boolean)
+      select ${list(`select id,title,status,priority,team,due,checks,event_id from tasks where assignee=$1 and status<>'done' order by due nulls last, case priority when 'high' then 0 when 'normal' then 1 else 2 end, id`)} tasks,
+      ${only(can(u, 'events.approve'), `select 'event' kind,id,title from events where status='proposed' order by id`)} w1,
+      ${only(can(u, 'money.approve'), `select 'money' kind,id,title from money where status='pending' and ($5 or created_by is distinct from $1) order by id`)} w2,
+      ${only(can(u, 'recruit.decide'), `select 'applicant' kind,id,name title from applicants where stage='proposed' order by id`)} w3,
+      ${only(can(u, 'tasks.manage'), `select 'task' kind,id,title from tasks where status='review' and ($3 or team=$4) and assignee is distinct from $1 order by id`)} w4,
+      ${only(can(u, 'post.write') && (u.all_teams || u.team == 'content'), `select 'content' kind,id,title from content where stage='review' and not exists(select 1 from events e where e.id=event_id and e.status='cancelled') order by post_at nulls last,id`)} w5,
+      ${only(v, `select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`)} votes,
+      ${one(can(u, 'recruit.view'), `select count(*)::int from applicants a where stage='new' and ${APPL}`)} applications,
+      ${one(can(u, 'outbox.send'), `select count(*)::int from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body !~ '/(app/invite|my|find)/'"}`)} messages,
+      ${list(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`)} interviews,
+      ${list(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`)} shifts,
+      ${only(v, `select id,title,starts_at,place,team,leads from meetings where starts_at>now()-interval '2 hours' and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($1::int) else ($3 or $4 is null or team is null or team=$4) and (not leads or $6) end) order by starts_at limit 5`)} meetings,
+      ${only(v, `select p.*,u.name by_name from posts p left join users u on u.id=p.created_by where ($3 or $4 is null or p.team is null or p.team=$4) order by pinned desc,id desc limit 4`)} posts,
+      ${only(v, EVENT + ` where e.status in('approved','open','live') order by e.status='live' desc, e.starts_at nulls last limit 1`)} event`, [...applArgs(u), top(u), u.rank <= 3]))!
+    const e = whole(r.event)[0]
     return c.json({
-      tasks: await db.all(`select id,title,status,priority,team,due,checks,event_id from tasks where assignee=$1 and status<>'done' order by due nulls last, case priority when 'high' then 0 when 'normal' then 1 else 2 end, id`, [id]),
-      waiting: [
-        ...(can(u, 'events.approve') ? await db.all(`select 'event' kind,id,title from events where status='proposed' order by id`) : []),
-        ...(can(u, 'money.approve') ? await db.all(`select 'money' kind,id,title from money where status='pending' and ($2 or created_by is distinct from $1) order by id`, [id, top(u)]) : []),
-        ...(can(u, 'recruit.decide') ? await db.all(`select 'applicant' kind,id,name title from applicants where stage='proposed' order by id`) : []),
-        ...(can(u, 'tasks.manage') ? await db.all(`select 'task' kind,id,title from tasks where status='review' and ($1 or team=$2) and assignee is distinct from $3 order by id`, [u.all_teams, u.team, id]) : []),
-        ...(can(u, 'post.write') && (u.all_teams || u.team == 'content') ? await db.all(`select 'content' kind,id,title from content where stage='review' and not exists(select 1 from events e where e.id=event_id and e.status='cancelled') order by post_at nulls last,id`) : []),
-      ],
+      tasks: r.tasks, waiting: [...r.w1, ...r.w2, ...r.w3, ...r.w4, ...r.w5],
       // ideas they haven't voted on yet
-      votes: v ? await db.all(`select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`, [id]) : [],
-      applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
-      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body !~ '/(app/invite|my|find)/'"}`),
-      interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
-      shifts: await db.all(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`, [id]),
-      meetings: v ? await db.all(`select id,title,starts_at,place,team,leads from meetings where starts_at>now()-interval '2 hours' and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($3::int) else ${mineTeam} and (not leads or $2) end) order by starts_at limit 5`, [u.all_teams ? null : u.team, u.rank <= 3, u.id]) : [],
-      posts: v ? await db.all(`select p.*,u.name by_name from posts p left join users u on u.id=p.created_by where ($1::text is null or p.team is null or p.team=$1) order by pinned desc,id desc limit 4`, [u.all_teams ? null : u.team]) : [],
-      event: v ? await db.one(EVENT + ` where e.status in('approved','open','live') order by e.status='live' desc, e.starts_at nulls last limit 1`).then(e => e ? { ...e, gaps: gaps(e) } : null) : null,
+      votes: r.votes, applications: r.applications, messages: r.messages, interviews: dated(r.interviews, 'interview_at'), shifts: dated(r.shifts, 'starts_at'),
+      meetings: dated(r.meetings, 'starts_at'), posts: dated(r.posts, 'created_at'), event: e ? { ...e, gaps: gaps(e) } : null,
     })
   })
   // everything from here needs club.view, except a volunteer's own shifts, tasks and profile
   const club = (c: C) => { must(c.var.u, 'club.view'); return c.var.u }
   api.get('/search', async c => {
     const u = club(c), s = '%' + (c.req.query('q') ?? '').slice(0, 60).replace(/[%_\\]/g, '\\$&') + '%'
-    return c.json((await Promise.all([
-      db.all(`select 'Task' kind,'/app/work?task='||id href,title from tasks where title ilike $1 order by id desc limit 6`, [s]),
-      db.all(`select 'Event' kind,'/app/events/'||id href,title from events where title ilike $1 order by id desc limit 6`, [s]),
-      db.all(`select 'Person' kind,'/app/people?person='||id href,name title from users where active and name ilike $1 order by name limit 6`, [s]),
-      db.all(`select 'Meeting' kind,'/app/work/meetings?meeting='||id href,title from meetings where title ilike $1 order by id desc limit 4`, [s]),
-      db.all(`select 'Library' kind,'/app/club/library' href,title from library where title ilike $1 order by id desc limit 4`, [s]),
-      can(u, 'recruit.view') ? db.all(`select 'Applicant' kind,'/app/people/recruiting?applicant='||id href,name title from applicants a where ${APPL} and name ilike $5 limit 5`, [...applArgs(u), s]) : [],
-    ])).flat())
+    // asked on every pause in typing, so it's one question
+    const r = (await db.one(`select ${[
+      `select 'Task' kind,'/app/work?task='||id href,title from tasks where title ilike $1 order by id desc limit 6`,
+      `select 'Event' kind,'/app/events/'||id href,title from events where title ilike $1 order by id desc limit 6`,
+      `select 'Person' kind,'/app/people?person='||id href,name title from users where active and name ilike $1 order by name limit 6`,
+      `select 'Meeting' kind,'/app/work/meetings?meeting='||id href,title from meetings where title ilike $1 order by id desc limit 4`,
+      `select 'Library' kind,'/app/club/library' href,title from library where title ilike $1 order by id desc limit 4`,
+      ...(can(u, 'recruit.view') ? [`select 'Applicant' kind,'/app/people/recruiting?applicant='||id href,name title from applicants a where ${APPL.replace(/\$(\d)/g, (_, n) => '$' + (Number(n) + 1))} and name ilike $1 limit 5`] : []),
+    ].map((q, i) => list(q) + ' r' + i)}`, can(u, 'recruit.view') ? [s, ...applArgs(u)] : [s]))!
+    return c.json(Object.values(r).flat())
   })
   api.get('/calendar', async c => {
     const u = club(c), r = z.object({ from: z.iso.datetime(), to: z.iso.datetime() }).safeParse(c.req.query())
     if (!r.success) return fail(400, 'Pick a month.')
-    const p = [r.data.from, r.data.to]
-    return c.json([
+    const l = (await db.one(`select ${[
       // a multi-day event shows on each of its days
-      ...await db.all(`select * from (select 'event' kind,e.id,e.title||case when jsonb_array_length(e.days)>1 then ', '||coalesce(nullif(d->>'label',''),'day '||x.n) else '' end title,coalesce((d->>'starts_at')::timestamptz,e.starts_at) at,e.team
-        from events e cross join lateral jsonb_array_elements(case when jsonb_array_length(e.days)>0 then e.days else '[{}]'::jsonb end) with ordinality x(d,n) where e.status not in('cancelled','draft')) v where at>=$1 and at<$2`, p),
-      ...await db.all(`select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1 and starts_at<$2 and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($4::int) else not leads or $3 end)`, [...p, u.rank <= 3, u.id]),
-      ...await db.all(`select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$3 and due>=left($1,10) and due<=left($2,10)`, [...p, u.id]),
-      ...await db.all(`select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$3 and stage='interview' and interview_at>=$1 and interview_at<$2`, [...p, u.id]),
-      ...await db.all(`select 'content' kind,id,title,post_at as at,'content' team from content where post_at>=$1 and post_at<$2 and not exists(select 1 from events e where e.id=event_id and e.status='cancelled')`, p),
-    ])
+      `select * from (select 'event' kind,e.id,e.title||case when jsonb_array_length(e.days)>1 then ', '||coalesce(nullif(d->>'label',''),'day '||x.n) else '' end title,coalesce((d->>'starts_at')::timestamptz,e.starts_at) at,e.team
+        from events e cross join lateral jsonb_array_elements(case when jsonb_array_length(e.days)>0 then e.days else '[{}]'::jsonb end) with ordinality x(d,n) where e.status not in('cancelled','draft')) v where at>=$1::timestamptz and at<$2::timestamptz`,
+      `select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1::timestamptz and starts_at<$2::timestamptz and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($4::int) else not leads or $3 end)`,
+      `select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$4 and due>=$5 and due<=$6`,
+      `select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$4 and stage='interview' and interview_at>=$1::timestamptz and interview_at<$2::timestamptz`,
+      `select 'content' kind,id,title,post_at as at,'content' team from content where post_at>=$1::timestamptz and post_at<$2::timestamptz and not exists(select 1 from events e where e.id=event_id and e.status='cancelled')`,
+    ].map((q, i) => list(q) + ' l' + i)}`, [r.data.from, r.data.to, u.rank <= 3, u.id, r.data.from.slice(0, 10), r.data.to.slice(0, 10)]))!
+    // a task's day is only a day, so it stays the way it's written
+    return c.json(Object.values(l).flatMap((x: Row[]) => x[0]?.kind == 'task' ? x : dated(x, 'at')))
   })
 
   // ---------- tasks
@@ -493,9 +525,9 @@ export function createApp(db: Db, o: Opts) {
     }); return c.json({ sent: n })
   })
   api.get('/events/:id', async c => {
-    const u = c.var.u, e = await event(db, num(c)), run = runs(u, e), crew = await crewOn(u, e.id); if (!can(u, 'club.view') && !crew) fail(403, 'You’re not on the crew for this event.')
+    const u = c.var.u, e = await event(db, num(c)), run = runs(u, e), on = await db.all('select c.user_id,c.job,u.name from event_crew c join users u on u.id=c.user_id where event_id=$1 order by u.name', [e.id]), crew = on.some(x => x.user_id === u.id); if (!can(u, 'club.view') && !crew) fail(403, 'You’re not on the crew for this event.')
     return c.json({ ...e, gaps: gaps(e), can: { run, door: run || crew, approve: can(u, 'events.approve'), certify: can(u, 'certificates.issue') }, any: can(u, 'override') && run ? Object.keys(MOVES).filter(s => s != e.status) : [], moves: Object.entries(MOVES[e.status]).filter(([, cap]) => cap == 'events.manage' ? run : can(u, cap)).map(m => m[0]),
-      crew: await db.all('select c.user_id,c.job,u.name from event_crew c join users u on u.id=c.user_id where event_id=$1 order by u.name', [e.id]) })
+      crew: on })
   })
   api.patch('/events/:id', async c => {
     const u = c.var.u, id = num(c), e = await boss(c), b = await body(c, Ev); span(b); order({ ...e, ...b }); if ('team' in b && b.team !== e.team) mustTeam(u, b.team)
@@ -517,9 +549,9 @@ export function createApp(db: Db, o: Opts) {
   const idea = async (q: Q, c: C) => { club(c); need(await q.one('select 1 from events where id=$1 for update', [num(c)]), 'That event'); return { e: await event(q, num(c)), p: await q.one('select * from polls where event_id=$1', [num(c)]) } }
   const calls = (u: User, e: Row) => runs(u, e) || can(u, 'events.approve')
   api.get('/events/:id/poll', async c => {
-    const u = club(c), e = await event(db, num(c)), p = await db.one('select * from polls where event_id=$1', [e.id]), count = p ? p.yes + p.no : 0, open = e.status == 'draft' && !p?.closed, show = !open && count >= FEW
-    return c.json({ open, count, few: FEW, voted: !!(await db.one('select 1 from voted where event_id=$1 and user_id=$2', [e.id, u.id])), can: calls(u, e) && e.status == 'draft', ...(show ? { yes: p!.yes, no: p!.no } : {}),
-      of: Math.max(count, (await db.one(`select count(*)::int n from users u join roles r on r.id=u.role where u.active and (r.rank<=1 or r.caps @> '"club.view"')`))!.n) })
+    const u = club(c), e = await event(db, num(c)), p = (await db.one(`select p.yes,p.no,p.closed,exists(select 1 from voted where event_id=$1 and user_id=$2) voted,(select count(*)::int n from users u join roles r on r.id=u.role where u.active and (r.rank<=1 or r.caps @> '"club.view"')) people from (select 1) x left join polls p on p.event_id=$1`, [e.id, u.id]))!, count = (p.yes ?? 0) + (p.no ?? 0), open = e.status == 'draft' && !p.closed, show = !open && count >= FEW
+    return c.json({ open, count, few: FEW, voted: p.voted, can: calls(u, e) && e.status == 'draft', ...(show ? { yes: p.yes, no: p.no } : {}),
+      of: Math.max(count, p.people) })
   })
   api.post('/events/:id/vote', async c => {
     const u = club(c), { yes } = await body(c, z.strictObject({ yes: z.boolean() }))
@@ -648,11 +680,12 @@ export function createApp(db: Db, o: Opts) {
   api.delete('/events/:id/desk/:d', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from desk where id=$1 and event_id=$2 returning id', [num(c, 'd'), e.id])); await log(db, c.var.u, `Deleted a desk note from “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.delete('/events/:id/feedback/:a', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from feedback where attendee_id=$1 and event_id=$2 returning rating', [num(c, 'a'), e.id])); await log(db, c.var.u, `Deleted a piece of feedback on “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.get('/events/:id/report', async c => {
-    const e = await boss(c), one = (s: string) => db.one(s, [e.id])
-    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, days: e.days, items: await totals(db, e.id),
-      by_day: await db.all('select day,count(*)::int n from visits where event_id=$1 group by day order by day', [e.id]),
-      every: e.days.length > 1 ? (await one(`select count(*)::int n from attendees a where a.event_id=$1 and a.active and (select count(*) from visits v where v.attendee_id=a.id)>=jsonb_array_length((select days from events where id=$1))`))!.n : null, tasks: await one(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`), money: await one(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`),
-      desk: await one(`select count(*)::int total,count(*) filter(where kind='incident')::int incidents,count(*) filter(where status='open')::int open from desk where event_id=$1`), rating: await one('select count(*)::int n,round(avg(rating),1)::float avg from feedback where event_id=$1'), said: await db.all('select attendee_id id,rating,good,better from feedback where event_id=$1 order by created_at desc limit 100', [e.id]), certificates: await db.all(`select code,name,kind,note,email,issued_at,mailed_at,revoked from certificates where event_id=$1 order by kind<>'winner',kind,name`, [e.id]) })
+    const e = await boss(c), r = (await db.one(`select ${list(TOTALS)} items,${list('select day,count(*)::int n from visits where event_id=$1 group by day order by day')} by_day,
+      (select count(*)::int from attendees a where a.event_id=$1 and a.active and (select count(*) from visits v where v.attendee_id=a.id)>=jsonb_array_length((select days from events where id=$1))) every,
+      ${list(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`)} tasks,${list(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`)} money,
+      ${list(`select count(*)::int total,count(*) filter(where kind='incident')::int incidents,count(*) filter(where status='open')::int open from desk where event_id=$1`)} desk,${list('select count(*)::int n,round(avg(rating),1)::float avg from feedback where event_id=$1')} rating,
+      ${list('select attendee_id id,rating,good,better from feedback where event_id=$1 order by created_at desc limit 100')} said,${list(`select code,name,kind,note,email,issued_at,mailed_at,revoked from certificates where event_id=$1 order by kind<>'winner',kind,name`)} certificates`, [e.id]))!
+    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, days: e.days, items: r.items, by_day: r.by_day, every: e.days.length > 1 ? r.every : null, tasks: r.tasks[0], money: r.money[0], desk: r.desk[0], rating: r.rating[0], said: r.said, certificates: dated(r.certificates, 'issued_at', 'mailed_at') })
   })
   api.post('/events/:id/certificates', async c => {
     must(c.var.u, 'certificates.issue'); const e = await event(db, num(c)); if (e.status != 'done') fail(409, 'Finish the event first. Certificates go to the people who checked in.')

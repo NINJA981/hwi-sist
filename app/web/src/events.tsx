@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import jsQR from 'jsqr'
+import { lib } from './parts'
 import { A, Busy, Control, Copy, Empty, Form, Head, Load, More, Panel, Ring, Sure, TeamTag, act, api, clubChanged, date, due, go, local, plural, refresh, rs, time, toast, useApi, useClub, useMyTeams, useOpts, when, type Field, type Row } from './ui'
 import { FormEditor, PageEditor, QuestionList, clean } from './page'
 import { range } from './public'
@@ -111,8 +111,9 @@ function Checkin({ e }: { e: Row }) {
 }
 export function Camera({ found, stop }: { found: (c: string) => void; stop: () => void }) {
   const v = useRef<HTMLVideoElement>(null), cb = useRef(found); cb.current = found; const [bad, setBad] = useState('')
-  useEffect(() => { let on = true, st: MediaStream | undefined, t = 0; const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true })!
-    const tick = () => { if (!on) return; const e = v.current; if (e?.videoWidth) { const k = Math.min(1, 640 / e.videoWidth); cv.width = e.videoWidth * k; cv.height = e.videoHeight * k; cx.drawImage(e, 0, 0, cv.width, cv.height); const r = jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: 'dontInvert' }); if (r?.data) cb.current(r.data) } t = window.setTimeout(tick, 140) }
+  useEffect(() => { let on = true, st: MediaStream | undefined, t = 0, jsQR: typeof import('jsqr').default | undefined; const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true })!
+    const tick = () => { if (!on) return; const e = v.current; if (jsQR && e?.videoWidth) { const k = Math.min(1, 640 / e.videoWidth); cv.width = e.videoWidth * k; cv.height = e.videoHeight * k; cx.drawImage(e, 0, 0, cv.width, cv.height); const r = jsQR(cx.getImageData(0, 0, cv.width, cv.height).data, cv.width, cv.height, { inversionAttempts: 'dontInvert' }); if (r?.data) cb.current(r.data) } t = window.setTimeout(tick, 140) }
+    lib(() => import('jsqr')).then(m => { jsQR = m.default }, () => { if (on) setBad('The scanner didn’t load. Search by name, or reload this page.') })
     if (!navigator.mediaDevices) setBad('The camera only works on a secure (https) address. Search by name for now.')
     else navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(s => { if (!on) return s.getTracks().forEach(x => x.stop()); st = s; v.current!.srcObject = s; v.current!.play(); tick() }, () => setBad('The camera is blocked. Allow it in your browser, or search by name.'))
     return () => { on = false; clearTimeout(t); st?.getTracks().forEach(x => x.stop()) } }, [])

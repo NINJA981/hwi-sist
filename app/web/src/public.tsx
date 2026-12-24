@@ -1,12 +1,14 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
-import QRCode from 'qrcode'
+import { later, lib } from './parts'
 import { useHuman } from './human'
-import { CertView, PaperSize, kindName } from './cert'
 import { first, inDays, longest } from './hello'
+import { kindName } from './kinds'
 import { After, Day, FindTeam, Judge, My, MyCard, Past, Projects, Screen } from './day'
 import { pic } from './draw'
 import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Field, type Row } from './ui'
 
+// only someone checking a certificate needs the code that draws one
+const cert = () => import('./cert'), CertView = later(() => cert().then(m => m.CertView)), PaperSize = later(() => cert().then(m => m.PaperSize))
 const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
 const T = ({ t }: { t: string }) => { useEffect(() => { document.title = t + ' · HWI SIST' }, [t]); return null }
 export function Public({ path }: { path: string[] }) {
@@ -89,7 +91,7 @@ const soon = (t: Row) => ok(t) && ['approved', 'open'].includes(t.event_status) 
 const gcal = (t: Row) => { const f = (v: string | number) => new Date(v).toISOString().replace(/[-:]|\.\d+/g, ''); return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: f(t.starts_at) + '/' + f(t.ends_at ?? +new Date(t.starts_at) + 72e5), location: t.place ?? '', details: location.origin + '/e/' + t.slug }) }
 function Ticket({ code }: { code: string }) {
   const q = useApi('/public/ticket/' + encodeURIComponent(code)), [img, setImg] = useState('')
-  useEffect(() => { QRCode.toDataURL(location.origin + '/t/' + code, { margin: 1, width: 640, errorCorrectionLevel: 'M' }).then(setImg) }, [code])
+  useEffect(() => { lib(() => import('qrcode')).then(m => m.default.toDataURL(location.origin + '/t/' + code, { margin: 1, width: 640, errorCorrectionLevel: 'M' })).then(setImg, () => {}) }, [code])
   return <Load q={q}>{t => <><T t="Your ticket" /><article className="ticket"><div><h1 style={{ '--n': longest(hail(t)) } as any}>{hail(t)}</h1><p className="lead">{t.title}{soon(t)}</p><p>{hail(t) != t.name && <><b>{t.name}</b><br /></>}{t.team_name && <>Team {t.team_name}<br /></>}{t.days?.length > 1 ? t.days.map((d: Row, i: number) => <Fragment key={i}>{d.label || `Day ${i + 1}`}: {range(d.starts_at, d.ends_at)}<br /></Fragment>) : when(t.starts_at)}<br />{t.place}</p></div>{!t.active || t.status == 'cancelled' ? <p className="stamp">Cancelled</p> : t.status == 'waitlisted' ? <p className="stamp">On the waiting list</p> : <figure><img src={img || undefined} alt={'Ticket code ' + t.code} width="320" height="320" /><figcaption>{t.code}</figcaption></figure>}</article>
     {ok(t) && ['approved', 'open', 'live'].includes(t.event_status) && <Day code={code} />}
     {t.checked_in_at && <section className="card"><h2>You’re checked in.</h2>{['live', 'done'].includes(t.event_status) && !t.reviewed && <Form go="Send" init={{ rating: '' }} fields={[{ k: 'rating', label: 'How was it?', type: 'select', req: true, opts: [[5, '5, loved it'], [4, '4, good'], [3, '3, fine'], [2, '2, not great'], [1, '1, bad']] }, { k: 'good', label: 'What worked', type: 'long' }, { k: 'better', label: 'What should change', type: 'long' }]} save={v => act(`/public/ticket/${code}/feedback`, 'POST', v, 'Thank you. The next one will be better for it.')} />}{t.reviewed && <p>Thanks for the feedback.</p>}{t.certificate && <A className="btn" href={'/verify/' + t.certificate}>Your certificate</A>}</section>}
