@@ -13,6 +13,10 @@ export const fail = (s: 400 | 401 | 403 | 404 | 409 | 429, message: string): nev
 export const need = <T>(v: T | undefined | null, what = 'That'): T => v ?? fail(404, `${what} isn’t here. It may have been removed.`)
 export const S = (max = 200) => z.string().trim().max(max, `Keep it under ${max} characters.`)
 export const R = (max = 200) => S(max).min(1, 'This can’t be empty.')
+/** Finds a web address in someone's words, even one without https://, because mail apps turn those into links too. */
+export const linky = (v: string) => /:\/\/|www\.|[a-z0-9-]{2,}\.(com|net|org|in|io|co|app|dev|xyz|info|biz|me|link|top|site|online|shop|store|live|club|page|tk|ru|cn|ly|gl|gg|gle|ai|to|cc|pro|click)(?![a-z0-9])/i.test(v.replace(/asp\.net|socket\.io/gi, ''))
+/** A name a stranger types. It ends up in emails from the club, so it can't carry a link or start a new line. */
+export const Name = (max = 100) => R(max).refine(v => !/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(v) && !linky(v), 'Use just a name here, without links.')
 export const Id = z.number().int().positive().nullable()
 export const When = z.iso.datetime({ offset: true, error: 'Pick a date and time.' }).nullable()
 export const Email = z.string().trim().toLowerCase().pipe(z.email('That email doesn’t look right.').max(200))

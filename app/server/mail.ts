@@ -41,7 +41,7 @@ export async function deliver(db: Db | Q, send: Send, ids?: number[]) {
   if (!ids) await db.all(`insert into settings select 'mail_since',to_jsonb(coalesce(max(id),0)) from outbox on conflict do nothing`)
   // Claiming first means two requests can't send the same message. A claim runs out after ten minutes, in case the sender died.
   const l = await db.all(`update outbox set claimed_at=now(),tries=tries+1 where id in(select id from outbox where status='waiting' and (claimed_at is null or claimed_at<now()-interval '10 minutes')
-    and ${ids ? 'id=any($1::int[])' : `tries<5 and $1::int[] is null and id>(select value::text::int from settings where key='mail_since')`} order by id limit ${BATCH} for update skip locked) returning id,name,email,subject,body`, [ids ?? null]) as Letter[]
+    and ${ids ? 'id=any($1::int[])' : `tries<5 and $1::int[] is null and id>(select value::text::int from settings where key='mail_since')`} order by subject='Your HWI page' desc,id limit ${BATCH} for update skip locked) returning id,name,email,subject,body`, [ids ?? null]) as Letter[]
   if (!l.length) return { sent: 0, bad: 0, left: null, more: false }
   const r = await send(l), sent = l.filter(m => r.sent.includes(m.id)).map(m => m.id), rest = l.filter(m => !r.sent.includes(m.id) && !r.bad.includes(m.id)).map(m => m.id)
   if (sent.length) await db.all(`update outbox set status='sent',sent_at=now(),claimed_at=null where id=any($1::int[])`, [sent])

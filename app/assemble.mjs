@@ -17,4 +17,4 @@ const yes = JSON.parse(readFileSync('public-names.json', 'utf8'))
 // shared links need full addresses for the picture and the page
 const site = readFileSync('wrangler.jsonc', 'utf8').match(/"SITE_URL": "([^"]+)"/)[1]
 for (const f of ['index', 'home', 'team']) { const p = `public/${f}.html`; writeFileSync(p, readFileSync(p, 'utf8').replace(/(property="og:(?:url|image)" content=")\//g, `$1${site}/`)) }
-writeFileSync('public/_headers', `/*\n  Content-Security-Policy: ${CSP}\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n/app-assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`)
+writeFileSync('public/_headers', `/*\n  Content-Security-Policy: ${CSP}\n  Strict-Transport-Security: max-age=31536000\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n/app-assets/*\n  Cache-Control: public, max-age=31536000, immutable\n`)
