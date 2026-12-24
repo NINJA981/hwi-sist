@@ -101,3 +101,41 @@ create table if not exists images(v text primary key, data text not null, type t
 
 -- who a meeting is for, when it's picked person by person or by role; empty means the team (or leads) rule decides
 alter table meetings add column if not exists invited jsonb not null default '[]';
+
+-- write to everyone with a seat the day before. It's off until the crew turns it on, because every message counts toward the daily email limit
+alter table events add column if not exists remind boolean not null default false, add column if not exists reminded_at timestamptz;
+
+-- Content Desk: one row is one post, for one or more platforms. Pictures and videos stay in Google Drive; only their link is kept here.
+-- before works like a checklist task's: days before the event (negative is after it), so the date follows the event. Null once someone picks a date by hand.
+create table if not exists content(
+  id serial primary key, title text not null, event_id int references events(id) on delete set null, stage text not null default 'idea' check(stage in('idea','draft','review','approved','posted')),
+  owner int references users(id) on delete set null, post_at timestamptz, before int, clock text not null default '18:00', platforms jsonb not null default '[]', captions jsonb not null default '{}', links jsonb not null default '{}',
+  brief text not null default '', drive text not null default '', approved_by int references users(id) on delete set null, posted_at timestamptz, created_by int references users(id) on delete set null, created_at timestamptz not null default now());
+create index if not exists content_event on content(event_id);
+
+-- the day itself. live: what the crew controls from the Live tab {agenda,notices,scene,timer,demo,wifi,help,submits,submit_by}
+-- judging: {criteria:[{name,weight}],open}. revealed: how many winners the public can see, counted from the last place up.
+alter table events add column if not exists live jsonb not null default '{}', add column if not exists judging jsonb not null default '{}', add column if not exists revealed int not null default 0;
+-- help asked for from someone's own ticket, and who went to them
+alter table desk add column if not exists attendee_id int references attendees(id) on delete set null, add column if not exists taken_by int references users(id) on delete set null;
+
+-- what a team built. publish is the team's yes to being shown, shown is the crew's. award_pos 1 is first place.
+create table if not exists projects(
+  id serial primary key, event_id int not null references events(id) on delete cascade, entry_id int not null unique references entries(id) on delete cascade,
+  title text not null, line text not null default '', about text not null default '', demo text not null default '', repo text not null default '', video text not null default '', drive text not null default '',
+  tags jsonb not null default '[]', looking text not null default '', contact text not null default '', publish boolean not null default false, shown boolean not null default false,
+  award text not null default '', award_pos int, created_at timestamptz not null default now(), updated_at timestamptz not null default now());
+create index if not exists project_event on projects(event_id);
+-- judges needn't be crew: each gets a private link
+create table if not exists judges(id serial primary key, event_id int not null references events(id) on delete cascade, name text not null, code text not null unique, created_at timestamptz not null default now());
+create table if not exists scores(judge_id int not null references judges(id) on delete cascade, project_id int not null references projects(id) on delete cascade, scores jsonb not null default '[]', note text not null default '', skip boolean not null default false, updated_at timestamptz not null default now(), primary key(judge_id,project_id));
+
+-- people looking for a team, or a team looking for people. The email is never shown: messages go through the site. ok: they opened the link we sent.
+create table if not exists seekers(
+  id serial primary key, event_id int not null references events(id) on delete cascade, kind text not null check(kind in('person','team')), name text not null, email text not null, skills jsonb not null default '[]', needs jsonb not null default '[]',
+  about text not null default '', code text not null unique, ok boolean not null default false, hellos int not null default 0, created_at timestamptz not null default now());
+create unique index if not exists seeker_once on seekers(event_id,lower(email));
+
+-- private links to someone's own HWI page, sent to their email. Only a fingerprint of the link is kept.
+create table if not exists passes(token text primary key, email text not null, created_at timestamptz not null default now(), expires_at timestamptz not null);
+create index if not exists att_email on attendees(lower(email));

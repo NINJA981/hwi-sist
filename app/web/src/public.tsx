@@ -1,26 +1,29 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useHuman } from './human'
-import { CertView, PaperSize } from './cert'
+import { CertView, PaperSize, kindName } from './cert'
 import { first, inDays, longest } from './hello'
-import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, plural, time, toast, useApi, when, type Field, type Row } from './ui'
+import { After, Day, FindTeam, Judge, My, MyCard, Past, Projects, Screen } from './day'
+import { pic } from './draw'
+import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Field, type Row } from './ui'
 
 const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
 const T = ({ t }: { t: string }) => { useEffect(() => { document.title = t + ' · HWI SIST' }, [t]); return null }
 export function Public({ path }: { path: string[] }) {
   const [a, b] = path
-  return <Frame>{a == 'e' ? b ? <Event slug={b} /> : <Events /> : a == 't' && b ? <Ticket code={b} /> : a == 'apply' ? <Apply /> : a == 'verify' && b ? <Verify code={b} /> : <h1>There’s nothing at this address.</h1>}</Frame>
+  if (a == 'live' && b) return <Screen slug={b} />
+  return <Frame>{a == 'e' ? b ? <Event slug={b} /> : <Events /> : a == 't' && b ? <Ticket code={b} /> : a == 'projects' ? <Projects id={b} /> : a == 'judge' && b ? <Judge code={b} /> : a == 'find' && b ? <MyCard code={b} /> : a == 'my' ? <My token={b} /> : a == 'apply' ? <Apply /> : a == 'verify' ? b ? <Verify key={b} code={b} /> : <Check /> : <h1>There’s nothing at this address.</h1>}</Frame>
 }
 const KIND: Row = { long: 'long', choice: 'select', email: 'email', phone: 'tel', date: 'date', url: 'url', yes: 'check' }
 const ask = (qs: Row[]): Field[] => qs.filter(q => q.type != 'note').map(q => ({ k: q.label, label: q.label, req: q.required && q.type != 'yes', hint: q.hint, type: KIND[q.type] ?? 'text', opts: q.type == 'choice' ? [...(q.required ? [] : [[null, 'Skip'] as [any, string]]), ...q.options.map((o: string) => [o, o])] : undefined }))
 function Events() {
   const q = useApi<Row[]>('/public/events')
-  return <><T t="Events" /><Load q={q}>{(l: Row[]) => l.length ? <><h1>What’s on</h1><ul className="wall">{l.map(e => <li key={e.id}><A href={'/e/' + e.slug}><h2>{e.title}</h2><p>{e.summary}</p><p><b>{when(e.starts_at)}</b><br />{e.place}</p></A></li>)}</ul></> : <><h1>Nothing’s open yet.</h1><p className="lead">The first event is still being made. Come back soon.</p></>}</Load></>
+  return <><T t="Events" /><Load q={q}>{(l: Row[]) => l.length ? <><h1>What’s on</h1><ul className="wall">{l.map(e => <li key={e.id}><A href={'/e/' + e.slug}><h2>{e.title}</h2><p>{e.summary}</p><p><b>{when(e.starts_at)}</b><br />{e.place}</p></A></li>)}</ul></> : <><h1>Nothing’s open yet.</h1><p className="lead">The next event is still being made. Come back soon.</p></>}</Load><Past /><p className="acts more2"><A className="btn" href="/projects">What people built</A><A className="btn line" href="/my">Your HWI page</A></p></>
 }
 function Event({ slug }: { slug: string }) {
   const q = useApi('/public/events/' + slug), [got, setGot] = useState<Row | null>(null)
   return <Load q={q}>{e => { const o = e.opens_at && +new Date(e.now) < +new Date(e.opens_at), over = e.closes_at && +new Date(e.now) > +new Date(e.closes_at), can = e.status == 'open' && !o && !over
-    return <><T t={e.title} /><EventView e={e} card={got ? <Got g={got} note={e.page?.done} /> : e.status == 'cancelled' ? <h2>This one isn’t happening.</h2> : e.status == 'done' ? <h2>This one’s finished.</h2> : e.status == 'live' ? <h2>It’s happening right now.</h2> : can ? <><h2>{e.page?.hide?.includes('seats') ? 'Register' : e.seats_left ? `${plural(e.seats_left, 'seat')} left` : 'Full, but the waiting list is moving'}</h2><Register e={e} done={setGot} /></> : <><h2>{over ? 'Registration has closed.' : o ? 'Registration isn’t open yet.' : 'Registration is closed right now.'}</h2>{o && <p>It opens {when(e.opens_at)}.</p>}</>} /></> }}</Load>
+    return <><T t={e.title} /><EventView e={e} card={got ? <Got g={got} note={e.page?.done} /> : e.status == 'cancelled' ? <h2>This one isn’t happening.</h2> : e.status == 'done' ? <h2>This one’s finished.</h2> : e.status == 'live' ? <h2>It’s happening right now.</h2> : can ? <><h2>{e.page?.hide?.includes('seats') ? 'Register' : e.seats_left ? `${plural(e.seats_left, 'seat')} left` : 'Full, but the waiting list is moving'}</h2><Register e={e} done={setGot} /></> : <><h2>{over ? 'Registration has closed.' : o ? 'Registration isn’t open yet.' : 'Registration is closed right now.'}</h2>{o && <p>It opens {when(e.opens_at)}.</p>}</>} />{e.status == 'done' && <After slug={slug} />}{e.status == 'open' && e.team_max > 1 && !got && <FindTeam slug={slug} />}{e.status == 'live' && <p className="acts more2"><a className="btn" href={'/live/' + slug}>Follow it live</a></p>}</> }}</Load>
 }
 const link = (s: string) => s.split(/(https?:\/\/[^\s)]+)/g).map((x, i) => i % 2 ? <a key={i} href={x} target="_blank" rel="noopener noreferrer">{x.replace(/^https?:\/\/(www\.)?/, '')}</a> : x)
 /** Plain text with a little shape: a blank line starts a paragraph, lines starting with “- ” make a list, and links work. */
@@ -34,7 +37,7 @@ const filled = (x: Row) => ['title', 'text', 'time', 'image', 'link'].some(k => 
 export function EventView({ e, card, draft }: { e: Row; card: ReactNode; draft?: boolean }) {
   const p: Row = e.page ?? {}, hide = new Set<string>(p.hide ?? []), days: Row[] = e.days ?? [], blocks: Row[] = (p.blocks ?? []).filter((b: Row) => !b.hidden && (draft || b.body?.trim() || (b.items ?? []).some(filled)))
   return <div className={'evp tone-' + (p.tone || 'yellow')}>
-    {p.cover && <img className="cover" src={p.cover} alt="" />}
+    {p.cover && <img className="cover" src={pic(p.cover, 1600)} alt="" />}
     <h1>{e.title}</h1>{e.summary && <p className="lead">{e.summary}</p>}
     {(!hide.has('when') || !hide.has('place') || !hide.has('teams')) && <dl className="when">
       {!hide.has('when') && <div><dt>When</dt><dd>{days.length > 1 ? <ul className="days">{days.map((d, i) => <li key={i}><b>{dayName(e, i)}</b> {range(d.starts_at, d.ends_at)}{d.place && d.place != e.place && <small>, {d.place}</small>}</li>)}</ul> : range(e.starts_at, e.ends_at)}</dd></div>}
@@ -49,11 +52,11 @@ function Block({ b, e }: { b: Row; e: Row }) {
   // an entry with nothing typed in yet stays off the page
   const items: Row[] = (b.items ?? []).filter(filled), days: Row[] = e.days ?? []
   const body = b.type == 'schedule' ? (days.length > 1 ? days.map((_, i) => [i, items.filter(x => (x.day ?? 0) == i)] as [number, Row[]]).filter(x => x[1].length) : [[null, items] as [number | null, Row[]]]).map(([d, l]) => <Fragment key={String(d)}>{d != null && <h3>{dayName(e, d)}</h3>}<ol className="sched">{l.map((x, i) => <li key={i}><time>{x.time}</time><div><b>{x.title}</b><Rich text={x.text} /></div></li>)}</ol></Fragment>)
-    : b.type == 'people' ? <ul className="folk">{items.map((x, i) => <li key={i}>{x.image ? <img src={x.image} alt="" loading="lazy" /> : <i aria-hidden="true">{(x.title ?? '?').slice(0, 1)}</i>}<b>{x.link ? <a href={x.link} target="_blank" rel="noopener noreferrer">{x.title}</a> : x.title}</b><span>{x.text}</span></li>)}</ul>
+    : b.type == 'people' ? <ul className="folk">{items.map((x, i) => <li key={i}>{x.image ? <img src={pic(x.image, 500)} alt="" loading="lazy" /> : <i aria-hidden="true">{(x.title ?? '?').slice(0, 1)}</i>}<b>{x.link ? <a href={x.link} target="_blank" rel="noopener noreferrer">{x.title}</a> : x.title}</b><span>{x.text}</span></li>)}</ul>
     : b.type == 'faq' ? <div className="faq">{items.map((x, i) => <details key={i}><summary>{x.title}</summary><Rich text={x.text} /></details>)}</div>
     : b.type == 'prizes' ? <ol className="prizes">{items.map((x, i) => <li key={i}><b>{x.title}</b><Rich text={x.text} /></li>)}</ol>
-    : b.type == 'sponsors' ? <ul className="logos">{items.map((x, i) => { const in_ = x.image ? <img src={x.image} alt={x.title ?? ''} loading="lazy" /> : <b>{x.title}</b>; return <li key={i}>{x.link ? <a href={x.link} target="_blank" rel="noopener noreferrer">{in_}</a> : in_}</li> })}</ul>
-    : b.type == 'gallery' ? <ul className="pics">{items.filter(x => x.image).map((x, i) => <li key={i}><img src={x.image} alt={x.title ?? ''} loading="lazy" /></li>)}</ul>
+    : b.type == 'sponsors' ? <ul className="logos">{items.map((x, i) => { const in_ = x.image ? <img src={pic(x.image, 500)} alt={x.title ?? ''} loading="lazy" /> : <b>{x.title}</b>; return <li key={i}>{x.link ? <a href={x.link} target="_blank" rel="noopener noreferrer">{in_}</a> : in_}</li> })}</ul>
+    : b.type == 'gallery' ? <ul className="pics">{items.filter(x => x.image).map((x, i) => <li key={i}><img src={pic(x.image, 1000)} alt={x.title ?? ''} loading="lazy" /></li>)}</ul>
     : b.type == 'links' ? <div className="acts">{items.filter(x => x.link).map((x, i) => <a key={i} className="btn" href={x.link} target="_blank" rel="noopener noreferrer">{x.title || x.link}</a>)}</div>
     : b.type == 'contact' ? <ul className="plain">{items.map((x, i) => <li key={i}><b>{x.title}</b> {link(x.text ?? '')}</li>)}</ul> : null
   return <section className={'blk blk-' + b.type}>{b.title && <h2>{b.title}</h2>}<Rich text={b.body} />{body}</section>
@@ -82,11 +85,15 @@ const Got = ({ g, note }: { g: Row; note?: string }) => <><h2 tabIndex={-1} ref=
 const ok = (t: Row) => t.active && t.status == 'confirmed'
 const hail = (t: Row) => !ok(t) || t.event_status == 'cancelled' ? t.name : t.event_status == 'done' ? t.checked_in_at ? `Thanks for coming, ${first(t.name)}.` : t.name : t.checked_in_at ? `Welcome, ${first(t.name)}.` : t.event_status == 'live' ? `It’s on, ${first(t.name)}.` : `You’re in, ${first(t.name)}.`
 const soon = (t: Row) => ok(t) && ['approved', 'open'].includes(t.event_status) && t.starts_at && +new Date(t.starts_at) > Date.now() ? ` is ${inDays(t.starts_at)}.` : ''
+/** Opens Google Calendar with the event filled in. It links the public page, not the ticket, which is private. */
+const gcal = (t: Row) => { const f = (v: string | number) => new Date(v).toISOString().replace(/[-:]|\.\d+/g, ''); return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: f(t.starts_at) + '/' + f(t.ends_at ?? +new Date(t.starts_at) + 72e5), location: t.place ?? '', details: location.origin + '/e/' + t.slug }) }
 function Ticket({ code }: { code: string }) {
   const q = useApi('/public/ticket/' + encodeURIComponent(code)), [img, setImg] = useState('')
   useEffect(() => { QRCode.toDataURL(location.origin + '/t/' + code, { margin: 1, width: 640, errorCorrectionLevel: 'M' }).then(setImg) }, [code])
   return <Load q={q}>{t => <><T t="Your ticket" /><article className="ticket"><div><h1 style={{ '--n': longest(hail(t)) } as any}>{hail(t)}</h1><p className="lead">{t.title}{soon(t)}</p><p>{hail(t) != t.name && <><b>{t.name}</b><br /></>}{t.team_name && <>Team {t.team_name}<br /></>}{t.days?.length > 1 ? t.days.map((d: Row, i: number) => <Fragment key={i}>{d.label || `Day ${i + 1}`}: {range(d.starts_at, d.ends_at)}<br /></Fragment>) : when(t.starts_at)}<br />{t.place}</p></div>{!t.active || t.status == 'cancelled' ? <p className="stamp">Cancelled</p> : t.status == 'waitlisted' ? <p className="stamp">On the waiting list</p> : <figure><img src={img || undefined} alt={'Ticket code ' + t.code} width="320" height="320" /><figcaption>{t.code}</figcaption></figure>}</article>
+    {ok(t) && ['approved', 'open', 'live'].includes(t.event_status) && <Day code={code} />}
     {t.checked_in_at && <section className="card"><h2>You’re checked in.</h2>{['live', 'done'].includes(t.event_status) && !t.reviewed && <Form go="Send" init={{ rating: '' }} fields={[{ k: 'rating', label: 'How was it?', type: 'select', req: true, opts: [[5, '5, loved it'], [4, '4, good'], [3, '3, fine'], [2, '2, not great'], [1, '1, bad']] }, { k: 'good', label: 'What worked', type: 'long' }, { k: 'better', label: 'What should change', type: 'long' }]} save={v => act(`/public/ticket/${code}/feedback`, 'POST', v, 'Thank you. The next one will be better for it.')} />}{t.reviewed && <p>Thanks for the feedback.</p>}{t.certificate && <A className="btn" href={'/verify/' + t.certificate}>Your certificate</A>}</section>}
+    {ok(t) && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && t.starts_at && <div className="acts tcal"><a className="btn" href={`/api/public/ticket/${code}/calendar.ics`}>Add to calendar</a>{!(t.days?.length > 1) && <a className="btn line" href={gcal(t)} target="_blank" rel="noopener noreferrer">Google Calendar</a>}</div>}
     {t.active && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && <p className="hint">Can’t make it? <Sure ask="Give up your seat?" className="link" run={() => act(`/public/ticket/${code}/cancel`, 'POST', undefined, 'Done. Someone on the waiting list may get it.')}>Give your seat to someone else</Sure></p>}</>}</Load>
 }
 function Apply() {
@@ -94,7 +101,23 @@ function Apply() {
   return <Load q={q}>{s => <><T t="Join" />{ok ? <><h1>Got it.</h1><p className="lead">Someone will read it properly. We’ll write to you either way.</p></> : !s.open ? <><h1>We’re not taking applications right now.</h1><p className="lead">You don’t need to be in the crew to come to our events.</p><A className="btn" href="/e">See events</A></> : <><h1>Help build the thing.</h1><p className="lead">You don’t have to code. You do have to turn up.</p><section className="card"><Form go="Send it" before={<><p className="hint">Only the crew reading applications sees this. <a href="/privacy">What we keep, and how to remove it</a>.</p>{hu.box}</>} fields={[{ k: 'name', label: 'Name', req: true, half: true, auto: 'name' }, { k: 'email', label: 'Email', type: 'email', req: true, half: true, auto: 'email' }, { k: 'year', label: 'Year', type: 'select', req: true, half: true, opts: ['1st year', '2nd year', '3rd year', '4th year', 'Other'].map(x => [x, x]) }, { k: 'course', label: 'Course', req: true, half: true }, { k: 'first_team', label: 'First choice', type: 'select', req: true, half: true, opts: s.teams.map((t: Row) => [t.id, t.name]) }, { k: 'second_team', label: 'Second choice', type: 'select', half: true, opts: [[null, 'None'], ...s.teams.map((t: Row) => [t.id, t.name] as [any, string])] }, ...ask(s.form).map(f => ({ ...f, k: 'q:' + f.k })), { k: 'consent', label: 'The crew choosing new members can read this and keep it for this recruitment.', type: 'check' }]}
     save={async v => { const answers: Row = {}, b: Row = {}; for (const [k, x] of Object.entries(v)) if (k.startsWith('q:')) answers[k.slice(2)] = x === true ? 'Yes' : x === false ? '' : x ?? ''; else b[k] = x; try { await api('/public/apply', 'POST', { ...b, answers }, hu.head()); setOk(true); scrollTo(0, 0) } catch (e: any) { toast(e.message, true); hu.again() } }} /></section></>}</>}</Load>
 }
+/** For someone holding a certificate whose QR code they can't scan. */
+const TypeCode = () => <Form go="Check it" fields={[{ k: 'code', label: 'Code on the certificate', req: true, hint: 'The 10 letters and numbers at the end of the web address.' }]} save={v => { const k = v.code.trim().replace(/^.*\/verify\//i, '').replace(/[^a-z0-9]/gi, '').toUpperCase(); if (k) go('/verify/' + k) }} />
+const Check = () => <><T t="Check a certificate" /><h1>Is it real?</h1><p className="lead">Scan the QR code on the certificate, or type its code here.</p><section className="card"><TypeCode /></section></>
+/** For the person the certificate is about: LinkedIn's own form with everything filled in, and a link to send. */
+function Mine({ x }: { x: Row }) {
+  const url = x.site + '/verify/' + x.code, d = new Date(x.issued_at), t = x.design.texts?.[x.kind]?.heading || 'Certificate'
+  const add = 'https://www.linkedin.com/profile/add?' + new URLSearchParams({ startTask: 'CERTIFICATION_NAME', name: `${t}, ${x.title}`, organizationName: x.design.org || 'HWI SIST', issueYear: String(d.getFullYear()), issueMonth: String(d.getMonth() + 1), certUrl: url, certId: x.code })
+  return <div className="mine noprint"><b>Is it yours?</b><a className="btn" href={add} target="_blank" rel="noopener noreferrer">Add to LinkedIn profile</a>{'share' in navigator && <button type="button" className="btn line" onClick={() => navigator.share({ title: `${x.name}: ${x.title}`, url }).catch(() => {})}>Share</button>}<Copy text={url}>Copy link</Copy></div>
+}
+/** What a scanned QR code opens: first the answer, then the details to compare with the paper, then the certificate itself. */
 function Verify({ code }: { code: string }) {
-  const q = useApi('/public/verify/' + encodeURIComponent(code))
-  return <Load q={q}>{x => <><T t="Certificate" />{x.revoked ? <><h1>This certificate was withdrawn.</h1><p className="lead">It’s no longer valid.</p></> : <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
+  const sample = code.toUpperCase() == 'SAMPLE', q = useApi(sample ? null : '/public/verify/' + encodeURIComponent(code))
+  if (sample) return <><T t="Sample certificate" /><section className="proof meh"><h1>The QR code works.</h1><p>This one is from the certificate designer. Each issued certificate gets its own code.</p></section></>
+  if (q.error && !q.data) return <><T t="Certificate not confirmed" /><section className="proof bad" role="alert"><h1>We can’t confirm this certificate.</h1><p>{q.error}</p><TypeCode /></section></>
+  return <Load q={q}>{x => <><T t={x.revoked ? 'Withdrawn certificate' : 'Certificate'} />
+    <section className={'proof noprint' + (x.revoked ? ' bad' : '')}><h1>{x.revoked ? 'This certificate was withdrawn.' : 'This certificate is real.'}</h1><p>{x.revoked ? 'HWI SIST issued it, then took it back. It’s no longer valid.' : 'HWI SIST issued it. Check that these details match the one you were given.'}</p>
+      <dl className="facts"><dt>Name</dt><dd>{x.name}</dd><dt>For</dt><dd>{x.title}</dd><dt>As</dt><dd>{kindName(x.kind)}{x.note && x.kind != 'participant' ? ', ' + x.note : ''}</dd><dt>Issued</dt><dd>{date(x.issued_at)}</dd><dt>Code</dt><dd>{x.code}</dd></dl></section>
+    {!x.revoked && <Mine x={x} />}
+    {!x.revoked && <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
 }

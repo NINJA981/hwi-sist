@@ -10,7 +10,7 @@ const KINDS: Record<string, { name: string; title: string; hint: string; item?: 
   prizes: { name: 'Prizes', title: 'Prizes', hint: '', item: [['title', 'Prize'], ['text', 'What it is', 'long']] },
   faq: { name: 'Questions and answers', title: 'Questions people ask', hint: '', item: [['title', 'Question'], ['text', 'Answer', 'long']] },
   sponsors: { name: 'Sponsors and partners', title: 'With thanks to', hint: 'A logo if you have a link to one, otherwise the name.', item: [['title', 'Name'], ['image', 'Logo link', 'url'], ['link', 'Website', 'url']] },
-  gallery: { name: 'Photos', title: 'Photos', hint: 'Links to photos that are already online.', item: [['image', 'Photo link', 'url'], ['title', 'What it shows']] },
+  gallery: { name: 'Photos', title: 'Photos', hint: 'Google Drive links work, once each photo is shared with “Anyone with the link”.', item: [['image', 'Photo link', 'url'], ['title', 'What it shows']] },
   links: { name: 'Buttons', title: '', hint: 'Rulebook, WhatsApp group, problem statements…', item: [['title', 'Button text'], ['link', 'Link', 'url']] },
   contact: { name: 'Contact', title: 'Questions? Ask us', hint: '', item: [['title', 'Name'], ['text', 'Phone or email']] },
 }

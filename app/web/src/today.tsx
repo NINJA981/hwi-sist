@@ -1,7 +1,7 @@
 import { A, Busy, Empty, Head, Load, Ring, TeamTag, act, date, due, plural, useApi, useClub, when, type Row } from './ui'
 import { STATUS } from './work'
 
-const LINK: Record<string, [string, string]> = { event: ['/app/events/', 'Approve this event'], money: ['/app/money?request=', 'Decide on this request'], applicant: ['/app/people/recruiting?applicant=', 'Approve this person'], task: ['/app/work?task=', 'Check this work'] }
+const LINK: Record<string, [string, string]> = { event: ['/app/events/', 'Approve this event'], money: ['/app/money?request=', 'Decide on this request'], applicant: ['/app/people/recruiting?applicant=', 'Approve this person'], task: ['/app/work?task=', 'Check this work'], content: ['/app/work/content?post=', 'Say yes to this post'] }
 /** Everything waiting on this person, most urgent first. */
 export function todo(d: Row): Row[] {
   const wait = d.waiting.map((w: Row) => ({ key: w.kind + w.id, title: w.title, sub: LINK[w.kind][1], href: LINK[w.kind][0] + w.id, v: .75 }))

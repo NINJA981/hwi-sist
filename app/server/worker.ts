@@ -1,6 +1,6 @@
 import { createApp, headers, shell } from './app.ts'
 import { db, withDb } from './db-pg.ts'
-import { deliver, due, gmail } from './mail.ts'
+import { deliver, due, gmail, remind } from './mail.ts'
 
 type Env = { HYPERDRIVE: { connectionString: string }; SITE_URL: string; SETUP_KEY?: string; TURNSTILE_SITE?: string; TURNSTILE_SECRET?: string; MAIL_URL?: string; MAIL_KEY?: string; ASSETS: { fetch: (r: Request | URL | string) => Promise<Response> } }
 const sender = (env: Env) => env.MAIL_URL && env.MAIL_KEY ? gmail(env.MAIL_URL, env.MAIL_KEY) : undefined
@@ -9,7 +9,7 @@ const build = (env: Env) => {
   // Cloudflare sets cf-connecting-ip itself, so a visitor can't fake it.
   const a = createApp(db, { site: env.SITE_URL, setupKey: env.SETUP_KEY ?? '', send: sender(env), ip: c => c.req.header('cf-connecting-ip') ?? '?', turnstile: env.TURNSTILE_SITE && env.TURNSTILE_SECRET ? { site: env.TURNSTILE_SITE, secret: env.TURNSTILE_SECRET } : undefined })
   a.use('*', headers)
-  a.get('*', async c => { const r = await env.ASSETS.fetch(new URL('/shell', c.req.url)); c.header('X-Robots-Tag', /^\/(app|t|verify)\b/.test(c.req.path) ? 'noindex' : 'all'); return c.html(await shell(db, await r.text(), c.req.path, env.SITE_URL), /^\/(app|e|t|apply|verify)(\/|$)/.test(c.req.path) ? 200 : 404) })
+  a.get('*', async c => { const r = await env.ASSETS.fetch(new URL('/shell', c.req.url)); c.header('X-Robots-Tag', /^\/(app|t|verify|live|judge|find|my)\b/.test(c.req.path) ? 'noindex' : 'all'); return c.html(await shell(db, await r.text(), c.req.path, env.SITE_URL), /^\/(app|e|t|apply|verify|live|projects|judge|find|my)(\/|$)/.test(c.req.path) ? 200 : 404) })
   return a
 }
 type Ctx = { waitUntil: (p: Promise<unknown>) => void }
@@ -24,5 +24,8 @@ export default {
     if (due()) ctx.waitUntil(post(env, ctx, 1))
     return r
   },
-  scheduled: (_: unknown, env: Env, ctx: Ctx) => post(env, ctx, 10),
+  scheduled: async (_: unknown, env: Env, ctx: Ctx) => {
+    await withDb(env.HYPERDRIVE.connectionString, () => remind(db, env.SITE_URL), p => ctx.waitUntil(p)).catch(e => console.error('Reminders:', e.message))
+    return post(env, ctx, 10)
+  },
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createApp, shell } from './app.ts'
 import { type Db } from './db.ts'
+import { remind } from './mail.ts'
 import { openLocal } from './db-local.ts'
 import { connect, db as perRequest, withDb } from './db-pg.ts'
 
@@ -330,4 +331,46 @@ test('certificates: winners and crew by hand, a design per event, emailed once',
   assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/mail`)).d.mailed, 1)
   assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/mail`)).d.mailed, 0, 'not twice')
   assert.equal((await call('mem', 'PUT', `/events/${e.id}/cert`, { design: {} })).s, 403)
+})
+
+test('certificates: a pasted list goes out once, and links to the ticket when the email matches', async () => {
+  const e = await openEvent(5), t = (await reg(e.slug, ['listed'])).d.tickets[0], people = [{ name: 'Listed', note: 'first place', email: 'listed@example.com' }, { name: 'No Mail', note: 'second place', email: '' }, { name: 'no mail', note: 'second place', email: '' }]
+  const go = (who = 'pres') => call(who, 'POST', `/events/${e.id}/certificates/many`, { kind: 'winner', people })
+  assert.equal((await go()).s, 409, 'not before it starts'); await db.all(`update events set status='done' where id=$1`, [e.id])
+  assert.equal((await go('mem')).s, 403); assert.deepEqual((await go()).d, { issued: 2, skipped: 1 }); assert.deepEqual((await go()).d, { issued: 0, skipped: 3 })
+  const k = (await call(null, 'GET', '/public/ticket/' + t.code)).d.certificate; assert.ok(k)
+  assert.match(await shell(db, '<title>x</title>', '/verify/' + k, 'https://s'), /og:title" content="Listed: Event/)
+  await db.all('update certificates set revoked=true where code=$1', [k]); assert.doesNotMatch(await shell(db, '<title>x</title>', '/verify/' + k, 'https://s'), /Listed/)
+})
+test('a ticket gives a calendar file, one entry a day', async () => {
+  const day = (h: number, label: string) => ({ label, starts_at: soon(h), ends_at: soon(h + 5), place: 'Lab, 2nd floor' })
+  const e = await openEvent(5, { title: 'Build; ship, repeat ' + 'é'.repeat(60), days: [day(48, 'Build'), day(72, '')] }), t = (await reg(e.slug, ['cal'])).d.tickets[0], r = await call(null, 'GET', `/public/ticket/${t.code}/calendar.ics`)
+  assert.equal(r.s, 200); assert.equal(r.d.match(/BEGIN:VEVENT/g).length, 2); assert.ok(r.d.split('\r\n').every((l: string) => Buffer.byteLength(l) <= 75))
+  const flat = r.d.replaceAll('\r\n ', ''); assert.match(flat, /SUMMARY:Build\\; ship\\, repeat é+\\, Build/); assert.match(flat, /LOCATION:Lab\\, 2nd floor/); assert.ok(flat.includes('/t/' + t.code))
+  await call(null, 'POST', `/public/ticket/${t.code}/cancel`); assert.equal((await call(null, 'GET', `/public/ticket/${t.code}/calendar.ics`)).s, 409)
+})
+test('reminders go once, the day before, only to people with a seat, and only when asked for', async () => {
+  const e = await openEvent(1, { starts_at: soon(20), closes_at: soon(10) }); await reg(e.slug, ['rem1']); await reg(e.slug, ['rem2'])
+  const got = async () => (await db.all(`select email from outbox where subject=$1`, ['Coming up: ' + e.title])).map(x => x.email)
+  await remind(db, 'https://s'); assert.deepEqual(await got(), [])
+  assert.equal((await call('pres', 'PATCH', `/events/${e.id}`, { remind: true })).s, 200)
+  await Promise.all([remind(db, 'https://s'), remind(db, 'https://s')]); assert.deepEqual(await got(), ['rem1@example.com'])
+  await db.all(`update events set starts_at=now()+interval '5 days' where id=$1`, [e.id]); await remind(db, 'https://s'); assert.equal((await got()).length, 1, 'not yet')
+  await db.all(`update events set starts_at=now()+interval '20 hours', reminded_at=now()-interval '4 days' where id=$1`, [e.id]); await remind(db, 'https://s'); assert.equal((await got()).length, 2, 'moved, so reminded again')
+})
+
+test('certificates: things placed by hand are kept, and checking one gives the public address', async () => {
+  const e = (await call('pres', 'POST', '/events', { title: 'Placed', team: null, checklist: false })).d, put = (layout: unknown) => call('pres', 'PUT', `/events/${e.id}/cert`, { design: { layout } })
+  await db.all(`update events set status='done' where id=$1`, [e.id])
+  const x = (await call('pres', 'POST', `/events/${e.id}/certificates/one`, { kind: 'guest', name: 'G', note: 'a speaker' })).d
+  const layout = { landscape: { at: { name: { x: 12.5, y: 40, w: 60, z: 1.4, align: 'left', color: '#ff0000' }, qr: { x: 80, y: 70, w: 12 } }, extra: [{ x: 5, y: 5, w: 20, text: 'With {club}', image: '' }] } }
+  assert.equal((await put(layout)).s, 200)
+  const v = (await call(null, 'GET', '/public/verify/' + x.code)).d
+  assert.deepEqual(v.design.layout, layout); assert.match(v.site, /^http/)
+  assert.equal((await call('pres', 'GET', `/events/${e.id}/certificates`)).d.event.site, v.site, 'printed codes use the same address')
+  assert.equal((await call(null, 'GET', '/public/verify/' + encodeURIComponent(` ${x.code.slice(0, 5).toLowerCase()}-${x.code.slice(5)} `))).d.name, 'G', 'typed by hand')
+  const no = await call(null, 'GET', '/public/verify/NOPE'); assert.equal(no.s, 404); assert.match(no.d.error, /No certificate/)
+  assert.equal((await put({ landscape: { at: { name: { x: 400, y: 0, w: 10 } }, extra: [] } })).s, 400, 'off the page')
+  assert.equal((await put({ landscape: { at: { other: { x: 1, y: 0, w: 10 } }, extra: [] } })).s, 400)
+  assert.equal((await put({ landscape: { at: {}, extra: [{ x: 1, y: 1, w: 10, text: '', image: 'javascript:alert(1)' }] } })).s, 400)
 })

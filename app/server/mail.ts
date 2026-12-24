@@ -17,6 +17,25 @@ export const gmail = (url: string, key: string): Send => async l => {
   return d
 }
 
+/**
+ * Writes the day-before reminder for events that asked for one. Claiming the event first means two runs can't both write it.
+ * An event moved well past the day it was reminded for gets a fresh reminder.
+ */
+export async function remind(db: Db, site: string) {
+  return db.tx(async q => {
+    let n = 0
+    for (const e of await q.all(`update events set reminded_at=now() where remind and status in('approved','open') and starts_at>now() and starts_at<=now()+interval '24 hours'
+      and (reminded_at is null or reminded_at<starts_at-interval '30 hours') returning id,title,starts_at,place`)) {
+      const at = new Date(e.starts_at).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
+      for (const a of await q.all(`select a.name,a.email,a.code from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and n.status='confirmed' order by a.id`, [e.id])) {
+        await q.all(`insert into outbox(name,email,kind,subject,body) values($1,$2,'event',$3,$4)`, [a.name, a.email, `Coming up: ${e.title}`, `Hi ${a.name},\n\n${e.title} starts ${at}${e.place ? ` at ${e.place}` : ''}.\n\nHave your ticket ready at the door: ${site}/t/${a.code}\n\nCan’t come? Open that link and give your seat to someone who is waiting.`]); n++
+      }
+    }
+    if (n) queue()
+    return n
+  })
+}
+
 /** One batch. With no ids it takes only what was written after email was switched on, so an old pile never goes out by surprise. */
 export async function deliver(db: Db | Q, send: Send, ids?: number[]) {
   if (!ids) await db.all(`insert into settings select 'mail_since',to_jsonb(coalesce(max(id),0)) from outbox on conflict do nothing`)
