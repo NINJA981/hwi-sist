@@ -4,11 +4,12 @@ import { crewDay, publicDay } from './day.ts'
 import { counterRoutes, totals } from './counter.ts'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
+import { bodyLimit } from 'hono/body-limit'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import * as z from 'zod'
 import { dated, list, CAPS, type Db, type Q, type Row } from './db.ts'
-import { check, code, hash, hurried, KEY, limited, sha, token } from './auth.ts'
-import { Email, Hex, Id, Link, R, S, Team, When, body, can, dueFor, fail, inTeam, insert, ist, log, mail, must, mustTeam, need, num, pack, runs, top, update, type C, type Env, type Opts, type User } from './kit.ts'
+import { check, code, hash, hurried, KEY, limited, network, sha, token } from './auth.ts'
+import { Email, Hex, Id, Link, Name, R, S, Team, When, body, can, dueFor, fail, inTeam, insert, ist, linky, log, mail, must, mustTeam, need, num, pack, runs, top, update, type C, type Env, type Opts, type User } from './kit.ts'
 
 
 
@@ -123,7 +124,7 @@ const STAGES: Record<string, string[]> = {
 }
 
 export const CSP = "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
-export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
+export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'Strict-Transport-Security': 'max-age=31536000', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
 const jpeg = (c: Context, p: Row | undefined | null, cache: string) => c.body(Uint8Array.from(atob(need(p, 'That photo').data), x => x.charCodeAt(0)), 200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': cache })
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
 const icsText = (s: string) => s.replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n')
@@ -170,13 +171,14 @@ export function createApp(db: Db, o: Opts) {
   app.get('/api/public/crew', async c => { const who = await db.all('select u.name,u.title,u.team,u.bio,u.late,u.ask,u.link,u.socials,p.v from users u left join photos p on p.user_id=u.id where u.publish and u.active'); c.header('Cache-Control', 'public, max-age=60'); return c.json(who.map(({ v, ...u }) => ({ ...u, photo: v ? '/api/public/photo/' + v : '' }))) })
   app.get('/api/public/photo/:v', async c => jpeg(c, await db.one('select p.data from photos p join users u on u.id=p.user_id where p.v=$1 and u.publish and u.active', [c.req.param('v')]), 'public, max-age=3600'))
   const api = new Hono<Env>()
-  const ip = o.ip
+  const ip = (c: Context) => network(o.ip(c))
   // A custom header can't be sent by another site's form, which is what stops forged requests.
   api.use('*', async (c, next) => {
     if (c.req.method != 'GET' && c.req.header('x-hwi') != '1') fail(403, 'That request didn’t come from this site.')
-    if (Number(c.req.header('content-length') ?? 0) > 200_000) fail(400, 'That’s too much text.')
     await next(); c.header('Cache-Control', 'no-store')
   })
+  // counts what really arrives, because the length a visitor claims can be left out
+  api.use('*', bodyLimit({ maxSize: 200_000, onError: () => fail(400, 'That’s too much text.') }))
   const login = async (c: C, id: number) => {
     const t = token()
     await db.all('delete from sessions where expires_at<now()'); await db.all(`delete from limits where until<now()-interval '1 hour'`)
@@ -191,7 +193,7 @@ export function createApp(db: Db, o: Opts) {
   const slow = async (c: Context, k: string, n: number) => { if (await limited(db, `${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
   const human = async (c: Context) => {
     if (!o.turnstile) return
-    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: o.turnstile.secret, response: c.req.header('x-turnstile') ?? '', remoteip: ip(c) }) }).then(r => r.json() as Promise<{ success: boolean }>).catch(() => fail(409, 'We couldn’t check that you’re a person. Try again.'))
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: o.turnstile.secret, response: c.req.header('x-turnstile') ?? '', remoteip: o.ip(c) }) }).then(r => r.json() as Promise<{ success: boolean }>).catch(() => fail(409, 'We couldn’t check that you’re a person. Try again.'))
     if (!r.success) fail(403, 'We couldn’t check that you’re a person. Wait for the tick, then try again.')
   }
   pub.get('/state', async c => c.json({ setup: !(await db.one('select 1 from users limit 1')), demo: !!o.demo, turnstile: o.turnstile?.site ?? null, recruiting: await setting('recruiting'), people: o.demo ? await db.all(`select u.id,u.name,r.name role from users u join roles r on r.id=u.role where u.id in(select min(id) from users where active group by role) order by r.rank`) : [] }))
@@ -210,10 +212,12 @@ export function createApp(db: Db, o: Opts) {
   const setting0 = async (q: Q, k: string) => (await q.one('select value from settings where key=$1', [k]))?.value
   pub.post('/login', async c => {
     const b = await body(c, z.strictObject({ email: Email, password: Pass }))
-    if (await limited(db, `in:${ip(c)}:${b.email}`, 8) || await limited(db, 'in:' + b.email, 40)) fail(429, 'Too many tries. Wait a minute.')
+    const here = `was:${ip(c)}:${b.email}`
+    // a flood of wrong guesses from elsewhere can't lock out someone on a connection they've signed in from before
+    if (await limited(db, `in:${ip(c)}:${b.email}`, 8) || await limited(db, 'in:' + b.email, 40) && !await db.one('select 1 from limits where key=$1 and until>now()', [sha(here)])) fail(429, 'Too many tries. Wait a minute.')
     const u = await db.one('select id,pass from users where lower(email)=$1 and active', [b.email])
     if (!check(b.password, u?.pass)) fail(401, 'That email and password don’t match.')
-    await login(c, u!.id); return c.json({ ok: true })
+    await limited(db, here, 1, '30 days'); await login(c, u!.id); return c.json({ ok: true })
   })
   if (o.demo) pub.post('/demo', async c => { const b = await body(c, z.strictObject({ id: z.number() })); need(await db.one('select 1 from users where id=$1', [b.id])); await login(c, b.id); return c.json({ ok: true }) })
   const invited = (t: string) => db.one('select i.token,u.id,u.name,u.email,u.pass is not null known from invites i join users u on u.id=i.user_id where i.token=$1 and i.expires_at>now() and u.active', [sha(t)])
@@ -227,15 +231,17 @@ export function createApp(db: Db, o: Opts) {
     })
     await login(c, i.id); return c.json({ ok: true })
   })
+  /** Hidden parts of an event page are drafts, so they never leave the server. */
+  const open = (e: Row) => ({ ...e, page: { ...e.page, ...(e.page?.blocks ? { blocks: e.page.blocks.filter((b: Row) => !b.hidden) } : {}) } })
   const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,days,page,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
   /** What the homepage needs in one go: is a round open, and which event to show. */
   pub.get('/now', async c => c.json({ now: new Date(), recruiting: !!(await setting('recruiting')), event: await db.one(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`) ?? null }))
-  pub.get('/events', async c => c.json(await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)))
-  pub.get('/events/:slug', async c => c.json({ ...need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event'), now: new Date() }))
+  pub.get('/events', async c => c.json((await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)).map(open)))
+  pub.get('/events/:slug', async c => c.json({ ...open(need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event')), now: new Date() }))
   pub.post('/events/:slug/register', async c => {
     // A whole campus can share one address, so this limit is high on purpose.
     await slow(c, 'reg', 600); await human(c)
-    const b = await body(c, z.strictObject({ team_name: S(80), people: z.array(z.strictObject({ name: R(100), email: Email, answers: z.record(z.string(), S(2000)).optional() })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
+    const b = await body(c, z.strictObject({ team_name: S(80).refine(v => !linky(v), 'Leave links out of the team name.'), people: z.array(z.strictObject({ name: Name(), email: Email, answers: z.record(z.string(), S(2000)).optional() })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
     const r = await db.tx(async q => {
       const e = need(await q.one(`select *, now() at_ from events where slug=$1 for update`, [c.req.param('slug')]), 'That event')
       let n = await q.one('select * from entries where event_id=$1 and idem=$2', [e.id, b.idem])
@@ -247,7 +253,7 @@ export function createApp(db: Db, o: Opts) {
         if (e.team_max > 1 && !b.team_name) fail(400, 'Give your team a name.')
         if (new Set(mails).size < size) fail(400, 'Everyone needs their own email.')
         const answers = answersFor(e.questions, b.answers), each = b.people.map(p => answersFor(e.questions, p.answers, 'person', p.name))
-        for (const m of mails) if (await q.one('select 1 from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, m])) fail(409, `${m} is already registered for this event.`)
+        for (const m of mails) if (await q.one('select 1 from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, m])) fail(409, size > 1 ? 'Someone on this team is already registered for this event. Ask everyone to check their email for a ticket.' : 'You’re already registered for this event. Your ticket is in your email.')
         const used = await q.one(`select coalesce(sum(size) filter(where status='confirmed'),0)::int c, count(*) filter(where status='waitlisted')::int w from entries where event_id=$1`, [e.id])
         const status = !used!.w && used!.c + size <= e.capacity ? 'confirmed' : 'waitlisted'
         n = await insert(q, 'entries', { event_id: e.id, team_name: b.team_name, status, size, answers, idem: b.idem })
@@ -296,12 +302,14 @@ export function createApp(db: Db, o: Opts) {
   pub.post('/apply', async c => {
     await slow(c, 'apply', 60); await human(c)
     if (!(await setting('recruiting'))) fail(409, 'Recruitment is closed right now.')
-    const b = await body(c, z.strictObject({ name: R(100), email: Email, year: R(40), course: R(100), first_team: R(40), second_team: Team, answers: z.record(z.string(), S(4000)), consent: z.literal(true, 'We need your OK to keep your application.') }))
+    const b = await body(c, z.strictObject({ name: Name(), email: Email, year: R(40), course: R(100), first_team: R(40), second_team: Team, answers: z.record(z.string(), S(4000)), consent: z.literal(true, 'We need your OK to keep your application.') }))
     if (b.first_team == b.second_team) b.second_team = null
     const { consent, ...a } = b
     await db.tx(async q => {
-      if (await q.one(`select 1 from applicants where lower(email)=$1 and stage not in('rejected','withdrawn')`, [b.email])) fail(409, 'There’s already an application from this email.')
-      const r = await insert(q, 'applicants', { ...a, answers: answersFor(await setting0(q, 'form'), b.answers) }); await log(q, null, 'A new application arrived', 'applicant', r.id)
+      const answers = answersFor(await setting0(q, 'form'), b.answers), had = await q.one(`select name from applicants where lower(email)=$1 and stage not in('rejected','withdrawn')`, [b.email])
+      // the answer on screen is the same either way, so nobody can find out who applied. The email tells the real person.
+      if (had) { if (!(await limited(q, 'again:' + b.email, 1, '1 day'))) await mail(q, { name: had.name, email: b.email, kind: 'event', subject: 'We already have your application', body: `Hi ${had.name},\n\nSomeone just applied to join HWI SIST with this email, and we already had an application from you. Your first one still counts and nothing changed.\n\nIf you want to change something in it, reply to this email.` }); return }
+      const r = await insert(q, 'applicants', { ...a, answers }); await log(q, null, 'A new application arrived', 'applicant', r.id)
     })
     return c.json({ ok: true })
   })
@@ -344,7 +352,7 @@ export function createApp(db: Db, o: Opts) {
       // ideas they haven't voted on yet
       votes: v ? await db.all(`select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`, [id]) : [],
       applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
-      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body !~ '/(app/invite|my|find)/'"}`),
+      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and kind='message'"}`),
       interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
       shifts: await db.all(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`, [id]),
       meetings: v ? await db.all(`select id,title,starts_at,place,team,leads from meetings where starts_at>now()-interval '2 hours' and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($3::int) else ${mineTeam} and (not leads or $2) end) order by starts_at limit 5`, [u.all_teams ? null : u.team, u.rank <= 3, u.id]) : [],
@@ -354,13 +362,14 @@ export function createApp(db: Db, o: Opts) {
   })
   // everything from here needs club.view, except a volunteer's own shifts, tasks and profile
   const club = (c: C) => { must(c.var.u, 'club.view'); return c.var.u }
+  const mayMeet = (u: User) => top(u) ? 'true' : `(x.created_by=${Number(u.id)} or case when jsonb_array_length(x.invited)>0 then x.invited @> to_jsonb(${Number(u.id)}::int) else not x.leads or ${u.rank <= 3} end)`
   api.get('/search', async c => {
     const u = club(c), s = '%' + (c.req.query('q') ?? '').slice(0, 60).replace(/[%_\\]/g, '\\$&') + '%'
     return c.json((await Promise.all([
       db.all(`select 'Task' kind,'/app/work?task='||id href,title from tasks where title ilike $1 order by id desc limit 6`, [s]),
       db.all(`select 'Event' kind,'/app/events/'||id href,title from events where title ilike $1 order by id desc limit 6`, [s]),
       db.all(`select 'Person' kind,'/app/people?person='||id href,name title from users where active and name ilike $1 order by name limit 6`, [s]),
-      db.all(`select 'Meeting' kind,'/app/work/meetings?meeting='||id href,title from meetings where title ilike $1 order by id desc limit 4`, [s]),
+      db.all(`select 'Meeting' kind,'/app/work/meetings?meeting='||id href,title from meetings x where title ilike $1 and ${mayMeet(u)} order by id desc limit 4`, [s]),
       db.all(`select 'Library' kind,'/app/club/library' href,title from library where title ilike $1 order by id desc limit 4`, [s]),
       can(u, 'recruit.view') ? db.all(`select 'Applicant' kind,'/app/people/recruiting?applicant='||id href,name title from applicants a where ${APPL} and name ilike $5 limit 5`, [...applArgs(u), s]) : [],
     ])).flat())
@@ -408,15 +417,16 @@ export function createApp(db: Db, o: Opts) {
   api.delete('/tasks/:id/comments/:c', async c => { const u = c.var.u, t = await seeTask(u, num(c)); need(await db.one(`delete from comments where id=$1 and kind='task' and ref=$2 and (user_id=$3 or $4) returning id`, [num(c, 'c'), t.id, u.id, runsTask(u, t)]), 'A comment you can remove'); return c.json({ ok: true }) })
 
   // ---------- simple lists that all work the same way
-  const simple = (path: string, table: string, what: string, s: z.ZodObject<any>, cap: string, order: string, readCap = 'club.view', scoped = true) => {
-    api.get(`/${path}`, async c => { must(c.var.u, readCap); return c.json(await db.all(`select x.*,u.name by_name from ${table} x left join users u on u.id=x.created_by order by ${order}`)) })
+  /** Meetings by invitation, and those for leads, show only to the people they're for, whoever wrote them down, and the president and vice president. */
+  const simple = (path: string, table: string, what: string, s: z.ZodObject<any>, cap: string, order: string, readCap = 'club.view', scoped = true, sees?: (u: User) => string) => {
+    api.get(`/${path}`, async c => { must(c.var.u, readCap); return c.json(await db.all(`select x.*,u.name by_name from ${table} x left join users u on u.id=x.created_by ${sees ? 'where ' + sees(c.var.u) : ''} order by ${order}`)) })
     api.post(`/${path}`, async c => { const u = c.var.u; must(u, cap); const b = await body(c, s) as Row; if (scoped && (b.team || cap != 'library.write')) mustTeam(u, b.team); const r = await insert(db, table, { ...b, created_by: u.id }); await log(db, u, `Added ${what} “${r.title ?? r.name}”`, path, r.id); return c.json(r) })
     const own = async (c: C) => { const u = c.var.u; must(u, cap); const r = need(await db.one(`select * from ${table} where id=$1`, [num(c)])); if (scoped && r.created_by !== u.id) mustTeam(u, r.team); return r }
     api.patch(`/${path}/:id`, async c => { const r = await own(c), b = await body(c, s.partial()) as Row; if (scoped && b.team && b.team !== r.team) mustTeam(c.var.u, b.team); if (scoped && b.team === null && r.team !== null) mustTeam(c.var.u, null); const n = await update(db, table, r.id, b); await log(db, c.var.u, `Changed ${what} “${r.title ?? r.name}”`, path, r.id); return c.json(n) })
     api.delete(`/${path}/:id`, async c => { const r = await own(c); await db.all(`delete from ${table} where id=$1`, [r.id]); await log(db, c.var.u, `Removed ${what} “${r.title ?? r.name}”`, path); return c.json({ ok: true }) })
   }
   simple('posts', 'posts', 'the announcement', z.strictObject({ title: R(), body: S(5000), team: Team, pinned: z.boolean() }), 'post.write', 'x.pinned desc,x.id desc')
-  simple('meetings', 'meetings', 'the meeting', z.strictObject({ title: R(), starts_at: When.refine(v => v, 'Pick a date and time.'), place: S(), team: Team, leads: z.boolean(), invited: z.array(z.number().int()).max(500), agenda: S(5000), minutes: S(20000), present: z.array(z.number().int()).max(500) }).partial({ minutes: true, present: true, leads: true, invited: true }), 'meetings.manage', 'x.starts_at desc')
+  simple('meetings', 'meetings', 'the meeting', z.strictObject({ title: R(), starts_at: When.refine(v => v, 'Pick a date and time.'), place: S(), team: Team, leads: z.boolean(), invited: z.array(z.number().int()).max(500), agenda: S(5000), minutes: S(20000), present: z.array(z.number().int()).max(500) }).partial({ minutes: true, present: true, leads: true, invited: true }), 'meetings.manage', 'x.starts_at desc', 'club.view', true, mayMeet)
   // the invitees' addresses, only for whoever runs meetings, to fill the Google Calendar invite
   api.get('/meetings/:id/emails', async c => { must(c.var.u, 'meetings.manage'); const m = need(await db.one('select invited from meetings where id=$1', [num(c)])); return c.json((await db.all('select email from users where active and id=any($1::int[])', [m.invited])).map(r => r.email)) })
   simple('library', 'library', 'to the library:', z.strictObject({ title: R(), url: Link.refine(v => v, 'Add the link.'), kind: R(40), team: Team, note: S(1000) }), 'library.write', 'x.kind,x.title')
@@ -764,12 +774,14 @@ export function createApp(db: Db, o: Opts) {
     if (b.team) mustTeam(u, b.team); const m = await insert(db, 'money', { ...b, team: b.team ?? u.team, created_by: u.id }); await log(db, u, `Asked for money: “${m.title}”`, 'money', m.id); return c.json(m)
   })
   api.post('/money/:id/decide', async c => {
-    const u = c.var.u; must(u, 'money.approve'); const b = await body(c, z.strictObject({ to: z.enum(['approved', 'rejected', 'paid', 'pending']), decision: S(1000) })), m = need(await db.one('select * from money where id=$1', [num(c)]))
+    const u = c.var.u; must(u, 'money.approve'); const b = await body(c, z.strictObject({ to: z.enum(['approved', 'rejected', 'paid', 'pending']), decision: S(1000), amount: z.number().int().optional() })), m = need(await db.one('select * from money where id=$1', [num(c)]))
     const own = m.created_by === u.id, from = b.to == 'paid' ? 'approved' : 'pending'
     if (own && !top(u)) fail(403, 'Someone else has to decide on your own request.')
     if (m.status != from && !can(u, 'override')) fail(409, 'Someone already decided on this. Refresh to see it.')
+    // yes is only yes to the amount they were looking at
+    if (b.amount !== undefined && b.amount !== m.amount) fail(409, `The amount changed to ₹${m.amount} while you were looking. Check it again.`)
     if (b.to == 'rejected' && !b.decision) fail(400, 'Say why, so they know what to change.')
-    if (!(await db.one(`update money set status=$2,decision=case when $3='' then decision else $3 end,decided_by=case when $2='pending' then null else $4::int end where id=$1 and status=$5 returning id`, [m.id, b.to, b.decision, u.id, m.status]))) fail(409, 'Someone already decided on this. Refresh to see it.')
+    if (!(await db.one(`update money set status=$2,decision=case when $3='' then decision else $3 end,decided_by=case when $2='pending' then null else $4::int end where id=$1 and status=$5 and amount=$6 returning id`, [m.id, b.to, b.decision, u.id, m.status, m.amount]))) fail(409, 'Someone already decided on this. Refresh to see it.')
     await log(db, u, `Marked ${own ? 'their own request ' : ''}“${m.title}” as ${b.to}`, 'money', m.id); return c.json({ ok: true })
   })
   const Money = z.strictObject({ kind: z.enum(['budget', 'expense']), title: R(), amount: z.number().int().positive('Enter an amount.').max(1e9), note: S(2000), receipt: Link, team: Team, event_id: Id }).partial()
@@ -786,33 +798,40 @@ export function createApp(db: Db, o: Opts) {
   const role = async (id: string) => need(await db.one('select * from roles where id=$1', [id]), 'That role')
   /** Is this role beyond you? Yes if it's senior, or if it holds a permission you don't: otherwise you could hand it to yourself. */
   const above = (u: User, r: Row) => !top(u) && (r.rank < u.rank || r.all_teams && !u.all_teams || r.caps.some((x: string) => !can(u, x)))
-  const invite = async (q: Q, id: number) => { const t = token(); await q.all('delete from invites where user_id=$1', [id]); await q.all(`insert into invites values($1,$2,now()+interval '7 days')`, [sha(t), id]); return `${o.site}/app/invite/${t}` }
+  /** Someone at your own level. You can work with them, but only the president or vice president can hand out their way in. */
+  const peer = (u: User, r: Row) => !top(u) && r.rank <= u.rank
+  const PEER = 'Only the president or vice president can do that for someone at your own level.'
+  const invite = async (q: Q, id: number, by: number) => { const t = token(); await q.all('delete from invites where user_id=$1', [id]); await q.all(`insert into invites(token,user_id,expires_at,made_by) values($1,$2,now()+interval '7 days',$3)`, [sha(t), id, by]); return `${o.site}/app/invite/${t}` }
   api.get('/people', async c => { const u = club(c), boss = can(u, 'people.manage'); return c.json((await db.all(`select u.id,u.name,u.email,u.role,r.name role_name,r.rank,r.caps,r.all_teams,u.team,u.title,u.active,u.term,u.bio,u.late,u.ask,(select v from photos where user_id=u.id) photo,u.link,u.socials,u.publish,u.pass is null pending,(select count(*)::int from tasks t where t.assignee=u.id and status='done') finished,(select count(*)::int from event_crew c where c.user_id=u.id) events from users u join roles r on r.id=u.role where u.active or $1 order by u.active desc,r.rank,u.name`, [boss])).map(({ caps, all_teams, ...p }) => ({ ...p, email: boss || p.id === u.id ? p.email : undefined, manage: boss && !above(u, { rank: p.rank, caps, all_teams }) }))) })
   // The browser crops and shrinks the picture first, which also drops the hidden details phones add, like where it was taken.
   api.put('/profile/photo', async c => { const b = await body(c, z.strictObject({ data: z.string().max(190_000, 'That photo is too big.').regex(/^\/9j\/[A-Za-z0-9+/]+={0,2}$/, 'That isn’t a photo we can use.') })); await db.all('insert into photos(user_id,v,data) values($1,$2,$3) on conflict(user_id) do update set v=excluded.v,data=excluded.data', [c.var.u.id, code(20), b.data]); return c.json({ ok: true }) })
   api.get('/people/:id/photo', async c => { const id = num(c); if (id !== c.var.u.id) club(c); return jpeg(c, await db.one('select data from photos where user_id=$1', [id]), 'no-store') })
   api.delete('/people/:id/photo', async c => { const id = num(c); if (id !== c.var.u.id && !top(c.var.u)) fail(403, 'Only the president or vice president can take down someone else’s photo.'); await db.all('delete from photos where user_id=$1', [id]); return c.json({ ok: true }) })
   api.patch('/profile', async c => { const b = await body(c, z.strictObject({ name: R(100), bio: S(1000), late: S(120), ask: S(120), link: Link, socials: Socials, publish: z.boolean() }).partial({ socials: true })); await update(db, 'users', c.var.u.id, b); return c.json({ ok: true }) })
-  api.post('/profile/password', async c => { const b = await body(c, z.strictObject({ old: Pass, password: Pass })), u = await db.one('select pass from users where id=$1', [c.var.u.id]); if (await limited(db, 'pw:' + c.var.u.id, 8)) fail(429, 'Too many tries. Wait a minute.'); if (!check(b.old, u!.pass)) fail(403, 'Your current password is wrong.'); await db.all('update users set pass=$2 where id=$1', [c.var.u.id, hash(b.password)]); await db.all('delete from sessions where user_id=$1 and token<>$2', [c.var.u.id, sha(getCookie(c, 'hwi')!)]); return c.json({ ok: true }) })
+  api.post('/profile/password', async c => { const b = await body(c, z.strictObject({ old: Pass, password: Pass })), u = await db.one('select pass from users where id=$1', [c.var.u.id]); if (await limited(db, 'pw:' + c.var.u.id, 8)) fail(429, 'Too many tries. Wait a minute.'); if (!check(b.old, u!.pass)) fail(403, 'Your current password is wrong.'); await db.all('update users set pass=$2 where id=$1', [c.var.u.id, hash(b.password)]); await db.all('delete from invites where user_id=$1', [c.var.u.id]); await db.all('delete from sessions where user_id=$1 and token<>$2', [c.var.u.id, sha(getCookie(c, 'hwi')!)]); return c.json({ ok: true }) })
   api.post('/people', async c => {
-    const u = c.var.u; must(u, 'people.manage'); const b = await body(c, z.strictObject({ name: R(100), email: Email, role: R(40), team: Team, title: S(100) })); if (above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
+    const u = c.var.u; must(u, 'people.manage'); const b = await body(c, z.strictObject({ name: R(100), email: Email, role: R(40), team: Team, title: S(100) })), as = await role(b.role); if (above(u, as)) fail(403, 'You can’t give someone a role above your own.'); if (peer(u, as)) fail(403, PEER)
+    if (b.team) mustTeam(u, b.team)
     if (await db.one('select 1 from users where lower(email)=$1', [b.email])) fail(409, 'Someone with this email is already in the crew.')
-    const link = await db.tx(async q => { const n = await insert(q, 'users', { ...b, term: await setting0(q, 'term') }); await log(q, u, `Invited ${b.name}`, 'person', n.id); return invite(q, n.id) }); return c.json({ link })
+    const link = await db.tx(async q => { const n = await insert(q, 'users', { ...b, term: await setting0(q, 'term') }); await log(q, u, `Invited ${b.name}`, 'person', n.id); return invite(q, n.id, u.id) }); return c.json({ link })
   })
   const target = async (c: C) => { must(c.var.u, 'people.manage'); const p = need(await db.one('select u.*,r.rank,r.caps,r.all_teams from users u join roles r on r.id=u.role where u.id=$1', [num(c)]), 'That person'); if (above(c.var.u, p)) fail(403, 'You can’t change someone above your own role.'); return p }
   api.patch('/people/:id', async c => {
-    const u = c.var.u, p = await target(c), b = await body(c, z.strictObject({ name: R(100), email: Email, bio: S(1000), late: S(120), ask: S(120), link: Link, socials: Socials, publish: z.boolean(), role: R(40), team: Team, title: S(100), active: z.boolean(), term: S(20) }).partial()); if (b.role && above(u, await role(b.role))) fail(403, 'You can’t give someone a role above your own.')
+    const u = c.var.u, p = await target(c), b = await body(c, z.strictObject({ name: R(100), email: Email, bio: S(1000), late: S(120), ask: S(120), link: Link, socials: Socials, publish: z.boolean(), role: R(40), team: Team, title: S(100), active: z.boolean(), term: S(20) }).partial())
+    if (b.role && b.role !== p.role) { const as = await role(b.role); if (above(u, as)) fail(403, 'You can’t give someone a role above your own.'); if (peer(u, as)) fail(403, PEER) }
+    if (b.team !== undefined && b.team !== p.team) { mustTeam(u, p.team); mustTeam(u, b.team) }
     if (['bio', 'late', 'ask', 'link', 'socials', 'publish'].some(k => k in b) && !top(u) && p.id !== u.id) fail(403, 'Only the president or vice president can change someone else’s public profile.')
     // the password is tied to the email, so a new email needs a new password
-    const moved = !!b.email && b.email !== p.email; if (moved && p.id === u.id) fail(409, 'Change your own email from your profile, with your password.')
+    const moved = !!b.email && b.email !== p.email; if (moved && p.id === u.id) fail(409, 'Change your own email from your profile, with your password.'); if (moved && peer(u, p)) fail(403, PEER)
     const link = await db.tx(async q => {
       await q.all('select pg_advisory_xact_lock(1)')
       if (moved && await q.one('select 1 from users where lower(email)=$1 and id<>$2', [b.email, p.id])) fail(409, 'Someone with this email is already in the crew.')
       await update(q, 'users', p.id, b); if (moved) { await q.all('update users set pass=null where id=$1', [p.id]); await q.all('delete from sessions where user_id=$1', [p.id]) }
       if (!(await q.one(TOP))) fail(409, 'The club always needs a president or vice president who can sign in. Give another person that role first.')
-      if (b.active === false) await q.all('delete from sessions where user_id=$1', [p.id]); if (b.active === false) await q.all('delete from invites where user_id=$1', [p.id])
+      if (b.active === false) await q.all('delete from sessions where user_id=$1', [p.id]); if (b.active === false || moved) await q.all('delete from invites where user_id=$1', [p.id])
+      if (b.active === false || b.role && b.role !== p.role) await q.all('delete from invites where made_by=$1', [p.id])
       await log(q, u, b.active === false ? `Moved ${p.name} to past crew` : `Changed ${p.name}’s place in the crew`, 'person', p.id)
-      return moved && p.active ? invite(q, p.id) : undefined
+      return moved && p.active ? invite(q, p.id, u.id) : undefined
     }); return c.json({ ok: true, link })
   })
   // Work they did stays and shows no name; their comments and scores go. The log keeps the name.
@@ -831,16 +850,16 @@ export function createApp(db: Db, o: Opts) {
     const u = c.var.u, b = await body(c, z.strictObject({ email: Email, old: Pass, password: Pass })); if (await limited(db, 'pw:' + u.id, 8)) fail(429, 'Too many tries. Wait a minute.')
     if (!check(b.old, (await db.one('select pass from users where id=$1', [u.id]))!.pass)) fail(403, 'Your current password is wrong.')
     if (await db.one('select 1 from users where lower(email)=$1 and id<>$2', [b.email, u.id])) fail(409, 'Someone with this email is already in the crew.')
-    await db.all('update users set email=$2,pass=$3 where id=$1', [u.id, b.email, hash(b.password)]); await db.all('delete from sessions where user_id=$1 and token<>$2', [u.id, sha(getCookie(c, 'hwi')!)]); await log(db, u, 'Changed their sign-in email', 'person', u.id); return c.json({ ok: true })
+    await db.all('update users set email=$2,pass=$3 where id=$1', [u.id, b.email, hash(b.password)]); await db.all('delete from invites where user_id=$1', [u.id]); await db.all('delete from sessions where user_id=$1 and token<>$2', [u.id, sha(getCookie(c, 'hwi')!)]); await log(db, u, 'Changed their sign-in email', 'person', u.id); return c.json({ ok: true })
   })
-  api.post('/people/:id/link', async c => { const p = await target(c); if (!p.active) fail(409, 'Bring them back into the crew first.'); await log(db, c.var.u, `Made a new sign-in link for ${p.name}`, 'person', p.id); return c.json({ link: await invite(db, p.id) }) })
+  api.post('/people/:id/link', async c => { const p = await target(c); if (p.id !== c.var.u.id && peer(c.var.u, p)) fail(403, PEER); if (!p.active) fail(409, 'Bring them back into the crew first.'); await log(db, c.var.u, `Made a new sign-in link for ${p.name}`, 'person', p.id); return c.json({ link: await invite(db, p.id, c.var.u.id) }) })
 
   // ---------- club
-  // A welcome message holds a link that sets a password. Only people who can invite crew may read it, change it or send it.
-  /** Links that open something as that person: an invite, their My HWI page, their team-finder card. */
-  const secret = (m: Row) => /\/(app\/invite|my|find)\//.test(m.body)
-  const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has someone’s private link. Ask someone who can invite crew to send it.'); return l }
-  api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); const all = can(c.var.u, 'people.manage'); return c.json((await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)).map(m => !all && secret(m) ? { ...m, body: '', locked: true } : m)) })
+  // The site's own emails hold tickets, private links and application results, from every team. Only people who can invite crew may open, change or send those.
+  // Everyone else with the Outbox sees that they exist, and has full use of the messages people wrote here.
+  const secret = (m: Row) => m.kind != 'message' || /\/(app\/invite|my|find)\//.test(m.body)
+  const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has someone’s private details. Ask someone who can invite crew to open it.'); return l }
+  api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); const all = can(c.var.u, 'people.manage'); return c.json((await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)).map(m => !all && secret(m) ? { ...m, name: '', email: '', body: '', locked: true } : m)) })
   const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000) })
   api.post('/outbox', async c => { must(c.var.u, 'outbox.send'); const m = await mail(db, { ...await body(c, Letter), kind: 'message' }); await log(db, c.var.u, `Wrote a message: “${m.subject}”`, 'outbox', m.id); return c.json({ id: m.id }) })
   api.patch('/outbox/:id', async c => { await letters(c, [num(c)]); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
@@ -855,6 +874,7 @@ export function createApp(db: Db, o: Opts) {
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {
     const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20) })).max(40), certificate: CertDesign }).partial())
+    if (!Object.keys(b).length) fail(400, 'Nothing to change.')
     for (const [k, v] of Object.entries(b)) { must(u, k == 'term' || k == 'checklist' ? 'settings.manage' : k == 'certificate' ? 'certificates.issue' : 'recruit.decide'); await db.all('update settings set value=$2 where key=$1', [k, JSON.stringify(v)]) }
     await log(db, u, b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })
   })

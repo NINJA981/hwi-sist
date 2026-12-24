@@ -58,7 +58,7 @@ export function contentRoutes(api: Hono<Env>, db: Db, site: string) {
     const p = await insert(db, 'content', { ...b, stage: Object.values(b.captions ?? {}).some(Boolean) ? 'draft' : 'idea', created_by: u.id }); await log(db, u, `Added the post “${p.title}”`, 'content', p.id); return c.json(p)
   })
   api.patch('/content/:id', async c => {
-    const u = crew(c), p = await one(c), b = await body(c, Post), lead = can(u, 'post.write'), said = Object.keys(b).some(k => !['owner', 'links', 'brief', 'event_id'].includes(k))
+    const u = crew(c), p = await one(c), b = await body(c, Post), lead = can(u, 'post.write'), said = Object.keys(b).some(k => k == 'event_id' ? b.event_id !== p.event_id : !['owner', 'links', 'brief'].includes(k))
     if (p.stage == 'posted' && said && !lead) fail(409, 'This is already out. Only a lead can change it now.')
     const x: Row = { ...b }
     // a date picked by hand stays put when the event moves

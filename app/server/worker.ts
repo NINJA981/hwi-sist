@@ -20,6 +20,7 @@ const post = (env: Env, ctx: Ctx, rounds: number) => {
 }
 export default {
   fetch: async (req: Request, env: Env, ctx: Ctx) => {
+    if (req.url.startsWith('http://') && env.SITE_URL.startsWith('https')) return Response.redirect(req.url.replace('http://', 'https://'), 308)
     const r = await withDb(env.HYPERDRIVE.connectionString, async () => (app ??= build(env)).fetch(req, env, ctx as any), p => ctx.waitUntil(p))
     if (due()) ctx.waitUntil(post(env, ctx, 1))
     return r
