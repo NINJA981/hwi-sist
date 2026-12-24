@@ -3,6 +3,10 @@ type Runner = { query: (sql: string, p?: any[]) => Promise<{ rows: any[] }> }
 export type Q = ReturnType<typeof wrap>
 export type Db = Q & { tx: <T>(f: (q: Q) => Promise<T>) => Promise<T>; close: () => Promise<void> }
 
+/** A list inside a bigger question. Screens that refresh all day ask for everything in one go, because the free plan counts every question. */
+export const list = (sql: string) => `coalesce((select json_agg(l_) from (${sql}) l_),'[]'::json)`
+/** Times inside such a list arrive as Postgres writes them, so give them back as real dates. */
+export const dated = (l: Row[], ...keys: string[]) => { for (const x of l) for (const k of keys) if (x[k]) x[k] = new Date(x[k]); return l }
 export const wrap = (r: Runner) => ({
   all: async (sql: string, p: any[] = []) => (await r.query(sql, p)).rows,
   one: async (sql: string, p: any[] = []) => (await r.query(sql, p)).rows[0] as Row | undefined,

@@ -4,7 +4,7 @@ import * as z from 'zod'
 import { code, limited, sha, token } from './auth.ts'
 import { Drive } from './content.ts'
 import { mine } from './counter.ts'
-import type { Db, Q, Row } from './db.ts'
+import { dated, list, type Db, type Q, type Row } from './db.ts'
 import { Email, Link, R, S, When, body, can, dayMs, fail, insert, log, mail, must, need, num, update, type C, type Env, type Opts } from './kit.ts'
 
 const SKILLS = ['Frontend', 'Backend', 'Mobile', 'Design', 'AI and data', 'Hardware', 'Pitching', 'First timer'] as const
@@ -27,36 +27,41 @@ const CARD = `p.id,p.title,p.line,p.about,p.demo,p.repo,p.video,p.drive,p.tags,p
 const JOINED = `from projects p join entries n on n.id=p.entry_id and n.status<>'cancelled' join events e on e.id=p.event_id`
 /** Can teams still hand in or change their project? */
 const taking = (e: Row) => !!e.live.submits && ['open', 'live'].includes(e.status) && (!e.live.submit_by || Date.now() < +new Date(e.live.submit_by))
-const winners = (q: Q, id: number) => q.all(`select p.id,p.title,n.team_name,p.award,p.award_pos ${JOINED} where p.event_id=$1 and ${SEEN} order by p.award_pos`, [id])
+const WON = (id: string) => `select p.id,p.title,n.team_name,p.award,p.award_pos ${JOINED} where p.event_id=${id} and ${SEEN} order by p.award_pos`
+const winners = (q: Q, id: number) => q.all(WON('$1'), [id])
 
+/** What the big screen needs besides the event itself, as one column to add to a question where the event is called z. */
+const DAY = `json_build_object('arrived',(select count(distinct attendee_id)::int from visits where event_id=z.id),'projects',(select count(*)::int ${JOINED} where p.event_id=z.id),'winners',${list(WON('z.id'))},
+  'up',${list(`select p.id,p.title,n.team_name from jsonb_array_elements_text(coalesce(z.live->'demo'->'order','[]'::jsonb)) with ordinality o(id,at) join projects p on p.id=o.id::int join entries n on n.id=p.entry_id and n.status<>'cancelled' where o.at>(z.live->'demo'->>'i')::int and o.at<=(z.live->'demo'->>'i')::int+3 order by o.at`)}) day_`
 /** The day as the big screen and every ticket see it. The Wi-Fi password is not in here, because this needs no sign-in. */
-async function screen(q: Q, e: Row) {
-  const l = e.live, names = async (ids: number[]) => { const r = new Map((await q.all(`select p.id,p.title,n.team_name ${JOINED} where p.id=any($1::int[])`, [ids])).map(x => [x.id, x])); return ids.map(i => r.get(i)).filter(Boolean) }
-  const count = (await q.one(`select (select count(distinct attendee_id)::int from visits where event_id=$1) arrived,(select count(*)::int ${JOINED} where p.event_id=$1) projects`, [e.id]))!
+function screen(e: Row, { up, ...rest }: Row) {
+  const l = e.live
   return {
     now: new Date(), slug: e.slug, title: e.title, status: e.status, starts_at: e.starts_at, ends_at: e.ends_at, place: e.place,
     agenda: l.agenda ?? [], notices: l.notices ?? [], scene: l.scene ?? 'auto', timer: l.timer ?? null, help: l.help !== false, submits: !!l.submits, submit_by: l.submit_by ?? null, taking: taking(e),
-    demo: l.demo ? { until: l.demo.until, left: Math.max(0, l.demo.order.length - l.demo.i - 1), up: await names(l.demo.order.slice(l.demo.i, l.demo.i + 3)) } : null,
+    demo: l.demo ? { until: l.demo.until, left: Math.max(0, l.demo.order.length - l.demo.i - 1), up } : null,
     sponsors: (e.page?.blocks ?? []).filter((b: Row) => b.type == 'sponsors' && !b.hidden).flatMap((b: Row) => b.items).filter((x: Row) => x.title || x.image).map((x: Row) => ({ title: x.title ?? '', image: x.image ?? '' })),
-    winners: await winners(q, e.id), ...count,
+    ...rest,
   }
 }
 
-export type Tools = { slow: (c: Context, k: string, n: number) => Promise<void>; human: (c: Context) => Promise<void> }
-export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, human }: Tools) {
+export type Tools = { slow: (c: Context, k: string, n: number) => Promise<void>; calm: (c: Context, k: string, n: number) => void; human: (c: Context) => Promise<void> }
+export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }: Tools) {
   // ---------- the big screen
-  pub.get('/live/:slug', async c => { await slow(c, 'live', 600); return c.json(await screen(db, need(await db.one(`select * from events where slug=$1 and status in('approved','open','live','done')`, [c.req.param('slug')]), 'That event'))) })
+  pub.get('/live/:slug', async c => { calm(c, 'live', 600); const e = need(await db.one(`select z.*,${DAY} from events z where slug=$1 and status in('approved','open','live','done')`, [c.req.param('slug')]), 'That event'); return c.json(screen(e, e.day_)) })
 
   // ---------- from a ticket
-  const holder = async (q: Q, k: string) => need(await q.one(`select a.id aid,a.name person,a.checked_in_at,a.entry_id,n.team_name,e.* from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1 and a.active and n.status='confirmed'`, [k.toUpperCase()]), 'That ticket')
+  const HELD = `select a.id aid,a.name person,a.checked_in_at,a.entry_id,n.team_name,e.* from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1 and a.active and n.status='confirmed'`
+  const holder = async (q: Q, k: string) => need(await q.one(HELD, [k.toUpperCase()]), 'That ticket')
   pub.get('/ticket/:k/day', async c => {
-    await slow(c, 'day', 900); const t = await holder(db, c.req.param('k')), here = !!t.checked_in_at
+    calm(c, 'day', 900)
+    const t = need(await db.one(`with z as (${HELD}) select z.*,${DAY},${mine('z.id', 'z.aid')} items_,
+      ${list('select name,checked_in_at is not null here from attendees where entry_id=z.entry_id and active order by id')} team_,
+      ${list('select d.id,d.body,d.place,d.status,d.created_at,u.name helper from desk d left join users u on u.id=d.taken_by where d.attendee_id=z.aid order by d.id desc limit 5')} asks_,
+      ${list('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=z.entry_id')} project_ from z`, [c.req.param('k').toUpperCase()]), 'That ticket'), here = !!t.checked_in_at
     return c.json({
-      ...await screen(db, t), here, wifi: here && t.status == 'live' && t.live.wifi?.name ? t.live.wifi : null,
-      items: await mine(db, t.id, t.aid),
-      team: await db.all('select name,checked_in_at is not null here from attendees where entry_id=$1 and active order by id', [t.entry_id]),
-      asks: await db.all('select d.id,d.body,d.place,d.status,d.created_at,u.name helper from desk d left join users u on u.id=d.taken_by where d.attendee_id=$1 order by d.id desc limit 5', [t.aid]),
-      project: await db.one('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=$1', [t.entry_id]) ?? null,
+      ...screen(t, t.day_), here, wifi: here && t.status == 'live' && t.live.wifi?.name ? t.live.wifi : null,
+      items: t.items_, team: t.team_, asks: dated(t.asks_, 'created_at'), project: dated(t.project_, 'updated_at')[0] ?? null,
     })
   })
   pub.post('/ticket/:k/help', async c => {
@@ -168,7 +173,8 @@ export function crewDay(api: Hono<Env>, db: Db, o: Opts, door: Gate, boss: Gate)
     await q.all('update events set live=$2 where id=$1', [e.id, JSON.stringify(n)]); if (said) await log(q, c.var.u, `${said} at “${e.title}”`, 'event', e.id); return c.json(n)
   })
   api.get('/events/:id/live', async c => {
-    const e = await door(c); return c.json({ ...await screen(db, e), wifi: e.live.wifi ?? { name: '', pass: '' }, revealed: e.revealed, awards: (await db.one(`select count(*)::int n ${JOINED} where p.event_id=$1 and p.award_pos is not null`, [e.id]))!.n })
+    const e = await door(c), r = (await db.one(`select ${DAY},(select count(*)::int ${JOINED} where p.event_id=z.id and p.award_pos is not null) awards from events z where z.id=$1`, [e.id]))!
+    return c.json({ ...screen(e, r.day_), wifi: e.live.wifi ?? { name: '', pass: '' }, revealed: e.revealed, awards: r.awards })
   })
   api.patch('/events/:id/live', async c => {
     const e = await door(c), b = await body(c, Live)

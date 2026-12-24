@@ -5,7 +5,7 @@ import { Busy, Empty, Form, Load, Panel, Ring, Sure, act, api, plural, refresh, 
 const QUICK: [string, string][] = [['Lunch', 'meal'], ['Dinner', 'meal'], ['Midnight snack', 'meal'], ['Breakfast', 'meal'], ['T-shirt', 'swag'], ['Swag bag', 'swag']]
 /** Meals and swag: pick what you're handing out, then scan the same ticket people came in with. */
 export function CounterTab({ e }: { e: Row }) {
-  const [open, setOpen] = useOpen('counter'), [s, set] = useState(''), [q, setQ] = useState(''), d = useApi(`/events/${e.id}/counters?item=${open ?? ''}&q=${encodeURIComponent(q)}`, 5000), kept = useRef<Row | undefined>(undefined), [edit, setEdit] = useState<Row | null>(null)
+  const [open, setOpen] = useOpen('counter'), [s, set] = useState(''), [q, setQ] = useState(''), d = useApi(`/events/${e.id}/counters?item=${open ?? ''}&q=${encodeURIComponent(q)}`, 10000), kept = useRef<Row | undefined>(undefined), [edit, setEdit] = useState<Row | null>(null)
   // each search is a new request: keep showing the last answer meanwhile, or the camera and the scan result would vanish
   if (d.data) kept.current = d.data
   useEffect(() => { const t = setTimeout(() => setQ(s.trim()), 200); return () => clearTimeout(t) }, [s])

@@ -6,8 +6,8 @@ import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import * as z from 'zod'
-import { CAPS, type Db, type Q, type Row } from './db.ts'
-import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
+import { dated, list, CAPS, type Db, type Q, type Row } from './db.ts'
+import { check, code, hash, hurried, KEY, limited, sha, token } from './auth.ts'
 import { Email, Hex, Id, Link, R, S, Team, When, body, can, dueFor, fail, inTeam, insert, ist, log, mail, must, mustTeam, need, num, pack, runs, top, update, type C, type Env, type Opts, type User } from './kit.ts'
 
 
@@ -187,6 +187,7 @@ export function createApp(db: Db, o: Opts) {
 
   // ---------- open to everyone
   const pub = new Hono<Env>()
+  const calm = (c: Context, k: string, n: number) => { if (hurried(`${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
   const slow = async (c: Context, k: string, n: number) => { if (await limited(db, `${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
   const human = async (c: Context) => {
     if (!o.turnstile) return
@@ -305,7 +306,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ok: true })
   })
 
-  publicDay(pub, db, o, { slow, human })
+  publicDay(pub, db, o, { slow, calm, human })
   pub.all('*', () => fail(404, 'Not found.'))
   api.route('/public', pub)
 
@@ -617,10 +618,11 @@ export function createApp(db: Db, o: Opts) {
   })
   api.get('/events/:id/door', async c => {
     const e = await door(c), q = (c.req.query('q') ?? '').trim().slice(0, 60), day = dayOf(e, c.req.query('day'))
-    return c.json({ title: e.title, status: e.status, seats: e.seats, day, today: today(e), days: e.days, arrived: (await db.one('select count(*)::int n from visits where event_id=$1 and day=$2', [e.id, day]))!.n,
-      found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,(select at from visits v where v.attendee_id=a.id and v.day=$3) checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%', day]),
-      recent: await db.all('select a.name,n.team_name,v.at checked_in_at from visits v join attendees a on a.id=v.attendee_id join entries n on n.id=a.entry_id where v.event_id=$1 and v.day=$2 order by v.at desc limit 8', [e.id, day]),
-      desk: await db.all('select d.*,coalesce(u.name,a.name) by_name,t.name taken_name from desk d left join users u on u.id=d.created_by left join attendees a on a.id=d.attendee_id left join users t on t.id=d.taken_by where d.event_id=$1 order by status desc,d.id desc limit 50', [e.id]) })
+    const r = (await db.one(`select (select count(*)::int from visits where event_id=$1 and day=$2) arrived,
+      ${list('select a.name,n.team_name,v.at checked_in_at from visits v join attendees a on a.id=v.attendee_id join entries n on n.id=a.entry_id where v.event_id=$1 and v.day=$2 order by v.at desc limit 8')} recent,
+      ${list('select d.*,coalesce(u.name,a.name) by_name,t.name taken_name from desk d left join users u on u.id=d.created_by left join attendees a on a.id=d.attendee_id left join users t on t.id=d.taken_by where d.event_id=$1 order by status desc,d.id desc limit 50')} desk`, [e.id, day]))!
+    return c.json({ title: e.title, status: e.status, seats: e.seats, day, today: today(e), days: e.days, arrived: r.arrived, recent: dated(r.recent, 'checked_in_at'), desk: dated(r.desk, 'created_at', 'closed_at'),
+      found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,(select at from visits v where v.attendee_id=a.id and v.day=$3) checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%', day]) })
   })
   api.post('/events/:id/checkin', async c => {
     const e = await door(c), b = await body(c, z.strictObject({ code: R(200), day: z.number().int().min(0).nullable().optional() })), k = b.code.split('/').pop()!.toUpperCase(), day = dayOf(e, b.day)

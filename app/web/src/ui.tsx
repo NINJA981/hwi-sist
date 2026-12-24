@@ -24,10 +24,12 @@ export function useApi<T = any>(path: string | null, every = 0) {
   const v = useSyncExternalStore(f => (vs.add(f), () => { vs.delete(f) }), () => version)
   const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path })
   useEffect(() => {
-    if (!path) return; let on = true
-    const load = () => api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message }))
+    if (!path) return; let on = true, at = 0
+    const load = () => { at = Date.now(); api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message })) }
     load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
-    return () => { on = false; clearInterval(t) }
+    // nothing is asked while the page is hidden, so catch up as soon as someone looks again
+    const back = () => { if (every && !document.hidden && Date.now() - at >= Math.min(every, 1e4)) load() }; document.addEventListener('visibilitychange', back)
+    return () => { on = false; clearInterval(t); document.removeEventListener('visibilitychange', back) }
   }, [path, v, every])
   return s.path == path ? s : { path } as typeof s
 }

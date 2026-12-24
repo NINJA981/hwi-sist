@@ -39,7 +39,10 @@ export function Screen({ slug }: { slug: string }) {
 
 // ---------- on the ticket, while the event is on
 export function Day({ code }: { code: string }) {
-  const b = '/public/ticket/' + encodeURIComponent(code), q = useApi(b + '/day', 15000), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
+  const b = '/public/ticket/' + encodeURIComponent(code), [every, setEvery] = useState(3e4), q = useApi(b + '/day', every), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
+  // around the event, half a minute is quick enough; days before or after it, hardly anything changes
+  const near = !d || d.status == 'live' || (d.status != 'done' && +new Date(d.starts_at) - now < 72e5)
+  useEffect(() => setEvery(near ? 3e4 : 3e5), [near])
   if (!d) return null
   const c = count(d, now), open = d.asks.find((a: Row) => a.status == 'open'), live = d.status == 'live', lock = d.submit_by && +new Date(d.submit_by) - now
   if (!live && !d.agenda.length && !d.submits && !d.notices.length) return null
