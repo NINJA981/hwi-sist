@@ -51,6 +51,17 @@ const TEAMS = [['content', 'Social Media & Content', '#2747f5', '#ffffff'], ['de
 
 /** What every event needs before it can happen and after it ends. Each new event gets these as tasks; Club, Settings changes the list.
  * before: days before the start it's due, negative for days after the end, null for no date. */
+/** The club's certificate design to start from. The name sits on its own line; {name} {event} {dates} {place} {note} {club} fill themselves in. */
+export const CERTIFICATE = {
+  style: 'classic', size: 'landscape', font: 'serif', paper: '#ffffff', ink: '#111111', accent: '#fac800', background: '', logo: '', org: 'HackWithIndia SIST', intro: 'This is presented to', qr: true, footer: '',
+  texts: {
+    participant: { heading: 'Certificate of participation', body: 'for taking part in {event}, {dates}, and seeing it through.' },
+    winner: { heading: 'Certificate of achievement', body: 'for winning {note} at {event}, {dates}.' },
+    crew: { heading: 'Certificate of appreciation', body: 'for helping run {event}, {dates}, as {note}.' },
+    guest: { heading: 'Certificate of appreciation', body: 'with thanks for joining {event}, {dates}, as {note}.' },
+  },
+  signs: [] as { name: string; title: string; image: string }[],
+}
 export const CHECKLIST = [
   { title: 'Write the event proposal', team: 'events', before: 30, notes: 'What it is, who it’s for, the format, the date, the place, a rough budget and who runs what. This is what gets the event approved.', steps: ['Purpose and audience', 'Format and schedule', 'Rough budget', 'Crew and who leads each part'] },
   { title: 'Get permission from the college', team: 'events', before: 25, notes: 'A signed permission letter or circular from the department, and the faculty coordinator on board.', steps: ['Letter drafted', 'Signed by the HOD or dean', 'Faculty coordinator confirmed'] },
@@ -79,6 +90,7 @@ export async function seed(d: Q) {
     form: [{ label: 'Why do you want to join?', type: 'long', required: true }, { label: 'Something you made, fixed or organised', type: 'long', required: false }],
     rubric: ['Curiosity', 'Follow-through', 'Works with people', 'Skill for the role'],
     checklist: CHECKLIST,
+    certificate: CERTIFICATE,
   }
   for (const [k, v] of Object.entries(defaults)) await d.all('insert into settings values($1,$2) on conflict do nothing', [k, JSON.stringify(v)])
 }

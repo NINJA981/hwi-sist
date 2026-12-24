@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { act, api, clubChanged, day0, Form, go, TeamTag, useApi, useClub, type Row } from './ui'
-import { ANSWERS, Photo } from './people'
+import { ANSWERS, Photo, SOCIALS, flatSocials, packSocials } from './people'
 import { todo } from './today'
 import { first, greet, longest, news, quip } from './hello'
 
@@ -41,7 +41,7 @@ function First({ done }: { done: () => void }) {
   const role = me.title || c.roles.find(r => r.id == me.role)?.name
   if (step == 0) return <Screen title={`Welcome, ${name}.`} name={name} say={quip({ team: me.team })}><p className="lead">Five teams built the H and the W. You’re the I.</p><p className="role"><b>{role}</b><TeamTag id={me.team} /></p><div className="acts"><button className="btn" onClick={() => to(crew ? 1 : 2)}>Let’s go</button><button className="btn line" disabled={busy} onClick={() => leave()}>Skip</button></div></Screen>
   if (step == 1) return <Screen wide title="Put a face to it." name={name}><p className="lead">So the crew knows who’s who. All of it is optional, and you can change it later in your profile.</p><Photo p={me} />
-    <Form go="Save and go on" init={me} fields={[...ANSWERS.map(f => ({ ...f, half: true })), { k: 'publish', label: 'Show my profile on the public team page', type: 'check', hint: 'Your photo, name, answers, words and link. Leave this off to keep it inside the crew.' }]} save={async v => { if (await act('/profile', 'PATCH', { name: me.name, bio: me.bio, link: me.link, ...v })) { clubChanged(); to(2) } }}><button type="button" className="btn line" onClick={() => to(2)}>Skip</button></Form></Screen>
+    <Form go="Save and go on" init={flatSocials(me)} fields={[...ANSWERS.map(f => ({ ...f, half: true })), ...SOCIALS, { k: 'publish', label: 'Show my profile on the public team page', type: 'check', hint: 'Your photo, name, answers and links. Leave this off to keep it inside the crew.' }]} save={async v => { if (await act('/profile', 'PATCH', packSocials({ name: me.name, bio: me.bio, link: me.link, ...v }))) { clubChanged(); to(2) } }}><button type="button" className="btn line" onClick={() => to(2)}>Skip</button></Form></Screen>
   const d = q.data, one = d && todo(d)[0], shift = d?.shifts[0], next = one ? { title: one.title, sub: one.sub, href: one.href } : shift ? { title: shift.title, sub: 'Your shift: ' + (shift.job || 'Crew'), href: `/app/events/${shift.id}/checkin` } : d?.event ? { title: d.event.title, sub: 'The next event', href: '/app/events/' + d.event.id } : null
   return <Screen mood={d && !next ? 'lean' : 'up'} title={!d && !q.error ? 'One moment.' : next ? 'Here’s your first thing.' : 'You’re all set.'} name={name}><div className="news">{next ? <><p className="lead">{next.title}</p><p>{next.sub}</p></> : (d || q.error) && <p className="lead">Nothing’s waiting on you yet. Today is where it’ll show up.</p>}</div>
     <div className="acts">{next && <button className="btn" disabled={busy} onClick={() => leave(next.href)}>Open it</button>}<button className={next ? 'btn line' : 'btn'} disabled={busy} onClick={() => leave()}>Go to Today</button></div></Screen>

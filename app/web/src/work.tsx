@@ -43,16 +43,40 @@ function Calendar() {
 }
 function Meetings() {
   const c = useClub(), q = useApi('/meetings'), [open, setOpen] = useOpen('meeting'), [add, setAdd] = useState(false), teams = useMyTeams(), may = c.can('meetings.manage')
-  const f: Field[] = [{ k: 'title', label: 'What’s it about?', req: true }, { k: 'starts_at', label: 'When', type: 'datetime', req: true, half: true }, { k: 'place', label: 'Where', half: true }, { k: 'team', label: 'Who should come', type: 'select', opts: teams }, { k: 'agenda', label: 'What you’ll go through', type: 'long' }]
+  const f: Field[] = [{ k: 'title', label: 'What’s it about?', req: true }, { k: 'starts_at', label: 'When', type: 'datetime', req: true, half: true }, { k: 'place', label: 'Where', half: true }, { k: 'team', label: 'Who should come', type: 'select', opts: c.me.all_teams ? [teams[0], ['leads', 'Club leads'], ...teams.slice(1)] : teams }, { k: 'agenda', label: 'What you’ll go through', type: 'long' }]
   return <><Head title="Meetings">{may && <button className="btn" onClick={() => setAdd(true)}>New meeting</button>}</Head>
-    <Load q={q}>{(all: Row[]) => { const next = all.filter(m => +new Date(m.starts_at) > Date.now() - 72e5).reverse(), old = all.filter(m => !next.includes(m)), m = all.find(x => x.id == open), row = (m: Row) => <li key={m.id}><button onClick={() => setOpen(m.id)}><Ring v={m.minutes ? 1 : next.includes(m) ? .2 : .6} /><b>{m.title}</b><span>{when(m.starts_at)}{m.place && ', ' + m.place}</span><span>{next.includes(m) ? '' : m.minutes ? 'Written up' : 'No minutes yet'}</span></button></li>
+    <Load q={q}>{(all: Row[]) => { const next = all.filter(m => +new Date(m.starts_at) > Date.now() - 72e5).reverse(), old = all.filter(m => !next.includes(m)), m = all.find(x => x.id == open), row = (m: Row) => <li key={m.id}><button onClick={() => setOpen(m.id)}><Ring v={m.minutes ? 1 : next.includes(m) ? .2 : .6} /><b>{m.title}</b><span>{m.leads && 'Club leads, '}{when(m.starts_at)}{m.place && ', ' + m.place}</span><span>{next.includes(m) ? '' : m.minutes ? 'Written up' : 'No minutes yet'}</span></button></li>
       return <><section><h2>Coming up</h2><ul className="rows">{next.map(row)}</ul>{!next.length && <Empty>No meetings planned.</Empty>}</section><section><h2>Already happened</h2><ul className="rows">{old.map(row)}</ul>{!old.length && <Empty>None yet. Minutes will collect here.</Empty>}</section>{m && <Meeting key={m.id} m={m} fields={f} may={may && (c.me.all_teams || m.team == c.me.team || m.created_by == c.me.id)} close={() => setOpen(null)} />}</> }}</Load>
-    {add && <Panel title="New meeting" close={() => setAdd(false)}><Form go="Add meeting" fields={f} init={{ team: c.me.all_teams ? null : c.me.team }} save={async v => { if (await act('/meetings', 'POST', v, 'Added.')) setAdd(false) }} /></Panel>}</>
+    {add && <Panel title="New meeting" close={() => setAdd(false)}><Form go="Add meeting" fields={f} init={{ team: c.me.all_teams ? null : c.me.team }} save={async v => { const r: any = await act('/meetings', 'POST', forLeads(v), 'Added. Now pick who’s invited.'); if (r) { setAdd(false); setOpen(r.id) } }} /></Panel>}</>
+}
+/** Club leads isn't a team, so it travels as its own flag. */
+const forLeads = (v: Row) => v.team == 'leads' ? { ...v, team: null, leads: true } : { ...v, leads: false }
+/** Google Calendar's own "new event" page, filled in. Saving it there sends the invites from the organiser's Gmail. */
+const gcal = (m: Row, emails: string[]) => {
+  const t = (d: Date) => d.toISOString().replace(/[-:]|\.\d{3}/g, ''), a = new Date(m.starts_at)
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: m.title, dates: `${t(a)}/${t(new Date(+a + 36e5))}`, details: [m.agenda, `Notes and attendance: ${location.origin}/app/work/meetings?meeting=${m.id}`].filter(Boolean).join('\n\n'), location: m.place || '', add: emails.join(',') })
+  return 'https://calendar.google.com/calendar/render?' + q
+}
+/** Who a meeting is for: whole roles at once, or person by person, and the Google Calendar invite for them. */
+function Invite({ m, may, put }: { m: Row; may: boolean; put: (b: Row, t?: string) => any }) {
+  const c = useClub(), inv: number[] = m.invited ?? [], q = useApi<string[]>(`/meetings/${m.id}/emails?n=${inv.join('.')}`), set = (l: number[]) => put({ invited: [...new Set(l)] })
+  const roleIds = (r: string) => c.people.filter(p => p.role == r).map(p => p.id), has = (r: string) => { const l = roleIds(r); return l.length > 0 && l.every(x => inv.includes(x)) }
+  const roles = c.roles.filter(r => roleIds(r.id).length)
+  return <><h3>Who’s invited</h3>
+    {!inv.length && <p className="hint">{m.leads ? 'All club leads' : m.team ? 'Everyone in the team' : 'The whole club'}, until you pick people below.</p>}
+    {may ? <>
+      <p className="hint">Tap a role to invite everyone in it, then add or remove single people.</p>
+      <div className="chips">{roles.map(r => <button key={r.id} aria-pressed={has(r.id)} onClick={() => set(has(r.id) ? inv.filter(x => !roleIds(r.id).includes(x)) : [...inv, ...roleIds(r.id)])}>{r.name}</button>)}</div>
+      <div className="chips">{c.people.map(p => <button key={p.id} aria-pressed={inv.includes(p.id)} onClick={() => set(inv.includes(p.id) ? inv.filter(x => x != p.id) : [...inv, p.id])}>{p.name}</button>)}</div>
+      {inv.length > 0 && <div className="acts"><Load q={q}>{(emails: string[]) => { return <a className="btn" href={gcal(m, emails)} target="_blank" rel="noreferrer">Send Google Calendar invite to {inv.length}</a> }}</Load><button className="link" onClick={() => set([])}>Clear</button></div>}
+      {inv.length > 0 && <p className="hint">Opens Google Calendar with the meeting and everyone’s email filled in. Press Save there and Google sends the invites from your Gmail, with Yes, No and Maybe buttons.</p>}
+    </> : inv.length > 0 && <p>{inv.map(x => c.person(x)?.name).filter(Boolean).join(', ')}</p>}</>
 }
 function Meeting({ m, fields, may, close }: { m: Row; fields: Field[]; may: boolean; close: () => void }) {
-  const c = useClub(), [edit, setEdit] = useState(false), [task, setTask] = useState(false), put = (b: Row, t?: string) => act('/meetings/' + m.id, 'PATCH', b, t), people = c.people.filter(p => !m.team || p.team == m.team || m.present.includes(p.id))
+  const c = useClub(), [edit, setEdit] = useState(false), [task, setTask] = useState(false), put = (b: Row, t?: string) => act('/meetings/' + m.id, 'PATCH', b, t), inv: number[] = m.invited ?? [], people = c.people.filter(p => m.present.includes(p.id) || (inv.length ? inv.includes(p.id) : m.leads ? p.rank <= 3 : !m.team || p.team == m.team))
   if (task) return <NewTask init={{ meeting_id: m.id, team: m.team ?? c.me.team }} close={() => setTask(false)} />
-  return <Panel title={m.title} close={close}>{edit ? <Form fields={fields} init={m} save={async v => { if (await put(v, 'Saved.')) setEdit(false) }}><button type="button" className="btn line" onClick={() => setEdit(false)}>Cancel</button></Form> : <><p>{when(m.starts_at)}{m.place && ', ' + m.place}. <TeamTag id={m.team} /></p>{m.agenda && <><h3>Agenda</h3><p className="pre">{m.agenda}</p></>}
+  return <Panel title={m.title} close={close}>{edit ? <Form fields={fields} init={{ ...m, team: m.leads ? 'leads' : m.team }} save={async v => { if (await put(forLeads(v), 'Saved.')) setEdit(false) }}><button type="button" className="btn line" onClick={() => setEdit(false)}>Cancel</button></Form> : <><p>{when(m.starts_at)}{m.place && ', ' + m.place}. {m.leads ? <span className="team">Club leads</span> : <TeamTag id={m.team} />}</p>{m.agenda && <><h3>Agenda</h3><p className="pre">{m.agenda}</p></>}
+    <Invite m={m} may={may} put={put} />
     <h3>Who came</h3>{may ? <div className="chips">{people.map(p => <button key={p.id} aria-pressed={m.present.includes(p.id)} onClick={() => put({ present: m.present.includes(p.id) ? m.present.filter((x: number) => x != p.id) : [...m.present, p.id] })}>{p.name}</button>)}</div> : <p>{m.present.map((x: number) => c.person(x)?.name).filter(Boolean).join(', ') || 'Not marked yet.'}</p>}
     <h3>Minutes</h3>{may ? <Form fields={[{ k: 'minutes', label: 'What was decided', type: 'long' }]} init={m} save={v => put(v, 'Minutes saved.')} go="Save minutes"><button type="button" className="btn line" onClick={() => setTask(true)}>Turn into a task</button></Form> : <p className="pre">{m.minutes || 'Not written yet.'}</p>}
     {may && <div className="acts end"><button className="btn line" onClick={() => setEdit(true)}>Edit</button><Sure ask="Delete this meeting?" run={async () => { if (await act('/meetings/' + m.id, 'DELETE', undefined, 'Deleted.')) close() }}>Delete</Sure></div>}</>}</Panel>
