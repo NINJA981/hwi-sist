@@ -31,7 +31,7 @@ const WON = (id: string) => `select p.id,p.title,n.team_name,p.award,p.award_pos
 const winners = (q: Q, id: number) => q.all(WON('$1'), [id])
 
 /** What the big screen needs besides the event itself, as one column to add to a question where the event is called z. */
-const DAY = `json_build_object('arrived',(select count(distinct attendee_id)::int from visits where event_id=z.id),'projects',(select count(*)::int ${JOINED} where p.event_id=z.id),'winners',${list(WON('z.id'))},
+const DAY = `json_build_object('fast',coalesce((select value from settings where key='fast'),'false'::jsonb),'arrived',(select count(distinct attendee_id)::int from visits where event_id=z.id),'projects',(select count(*)::int ${JOINED} where p.event_id=z.id),'winners',${list(WON('z.id'))},
   'up',${list(`select p.id,p.title,n.team_name from jsonb_array_elements_text(coalesce(z.live->'demo'->'order','[]'::jsonb)) with ordinality o(id,at) join projects p on p.id=o.id::int join entries n on n.id=p.entry_id and n.status<>'cancelled' where o.at>(z.live->'demo'->>'i')::int and o.at<=(z.live->'demo'->>'i')::int+3 order by o.at`)}) day_`
 /** The day as the big screen and every ticket see it. The Wi-Fi password is not in here, because this needs no sign-in. */
 function screen(e: Row, { up, ...rest }: Row) {

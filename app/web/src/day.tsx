@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { lib } from './parts'
 import { useHuman } from './human'
 import { first } from './hello'
-import { A, Busy, Copy, Empty, Form, Load, Panel, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Row } from './ui'
+import { A, Busy, Copy, Empty, Form, Load, Panel, Ring, Sure, Updated, act, api, date, go, plural, time, toast, useApi, when, type Row } from './ui'
 import { Agenda, count, left, useNow, where } from './clock'
 import { paint, pic, save, TONES } from './draw'
 import { Built } from './live'
@@ -12,12 +12,13 @@ const SKILLS = ['Frontend', 'Backend', 'Mobile', 'Design', 'AI and data', 'Hardw
 
 // ---------- the big screen, for a projector
 export function Screen({ slug }: { slug: string }) {
-  const q = useApi('/public/live/' + encodeURIComponent(slug), 5000), now = useNow(q.data?.now), [full, setFull] = useState(false), [qr, setQr] = useState(''), box = useRef<HTMLDivElement>(null)
+  const [pace, setPace] = useState(15e3), q = useApi('/public/live/' + encodeURIComponent(slug), pace), now = useNow(q.data?.now), [full, setFull] = useState(false), [qr, setQr] = useState(''), box = useRef<HTMLDivElement>(null)
   useEffect(() => { lib(() => import('qrcode')).then(m => m.default.toDataURL(location.origin + '/e/' + slug, { margin: 2, width: 900 })).then(setQr, () => {}) }, [slug])
   useEffect(() => { const f = () => setFull(!!document.fullscreenElement); document.addEventListener('fullscreenchange', f)
     // keeps the laptop from going to sleep in the middle of the event
     let lock: any; const hold = () => { if (!document.hidden) (navigator as any).wakeLock?.request('screen').then((l: any) => { lock = l }, () => {}) }; hold(); document.addEventListener('visibilitychange', hold)
     return () => { document.removeEventListener('fullscreenchange', f); document.removeEventListener('visibilitychange', hold); lock?.release() } }, [])
+  useEffect(() => setPace(q.data?.fast ? 5e3 : 15e3), [q.data?.fast])
   if (!q.data) return <div className="screen"><T t="Live" /><div className="stage"><p className="huge">{q.error ?? ''}</p></div></div>
   const d = q.data, c = count(d, now), w = where(d.agenda, now), fresh = d.notices[0] && now - +new Date(d.notices[0].at) < 45e3 ? d.notices[0] : null
   const has: Row = { clock: c, schedule: d.agenda.length, notices: d.notices.length, demos: d.demo, projects: d.projects, winners: d.winners.length, join: qr, sponsors: d.sponsors.length }
@@ -39,14 +40,16 @@ export function Screen({ slug }: { slug: string }) {
 
 // ---------- on the ticket, while the event is on
 export function Day({ code }: { code: string }) {
-  const b = '/public/ticket/' + encodeURIComponent(code), [every, setEvery] = useState(3e4), q = useApi(b + '/day', every), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
-  // around the event, half a minute is quick enough; days before or after it, hardly anything changes
+  const b = '/public/ticket/' + encodeURIComponent(code), [every, setEvery] = useState(3e5), q = useApi(b + '/day', every), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
+  // on the free plan every refresh counts, so tickets ask rarely and there's a Refresh button; someone waiting for help still hears back soon.
+  // days before or after the event, hardly anything changes
   const near = !d || d.status == 'live' || (d.status != 'done' && +new Date(d.starts_at) - now < 72e5)
-  useEffect(() => setEvery(near ? 3e4 : 3e5), [near])
+  const waiting = !!d?.asks.some((a: Row) => a.status == 'open')
+  useEffect(() => setEvery(d?.fast ? near ? 3e4 : 3e5 : waiting ? 6e4 : near ? 3e5 : 18e5), [near, waiting, d?.fast])
   if (!d) return null
   const c = count(d, now), open = d.asks.find((a: Row) => a.status == 'open'), live = d.status == 'live', lock = d.submit_by && +new Date(d.submit_by) - now
   if (!live && !d.agenda.length && !d.submits && !d.notices.length) return null
-  return <div className="day">{c && (live || d.agenda.length > 0) && <section className="card tick"><p>{c.label}</p><b role="timer">{left(c.to - now)}</b>{c.place && <p>{c.place}</p>}</section>}
+  return <div className="day"><Updated at={q.at} part={b} />{c && (live || d.agenda.length > 0) && <section className="card tick"><p>{c.label}</p><b role="timer">{left(c.to - now)}</b>{c.place && <p>{c.place}</p>}</section>}
     {d.notices.length > 0 && <section className="card"><h2>From the crew</h2><ul className="plain">{d.notices.slice(0, 5).map((n: Row) => <li key={n.id}><b>{time(n.at)}</b> {n.text}</li>)}</ul></section>}
     {live && d.here && <section className="card"><h2>Need something?</h2>{open ? <><p><b>{open.helper ? `${first(open.helper)} is on the way.` : 'The crew has your message.'}</b> {open.body}. {open.place}.</p><Busy className="btn line" run={() => act(`${b}/help/${open.id}/close`, 'POST', undefined, 'Glad that’s sorted.')}>It’s sorted</Busy></> : d.help ? <button className="btn" onClick={() => setAsk(true)}>Ask for help</button> : <p>Find anyone from the crew.</p>}
       {d.wifi && <p className="wifi">Wi-Fi: <b>{d.wifi.name}</b>{d.wifi.pass && <> Password: <b>{d.wifi.pass}</b> <Copy text={d.wifi.pass}>Copy</Copy></>}</p>}</section>}
