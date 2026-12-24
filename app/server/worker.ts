@@ -1,6 +1,6 @@
 import { createApp, headers, shell } from './app.ts'
 import { db, withDb } from './db-pg.ts'
-import { deliver, due, gmail } from './mail.ts'
+import { deliver, due, gmail, remind } from './mail.ts'
 
 type Env = { HYPERDRIVE: { connectionString: string }; SITE_URL: string; SETUP_KEY?: string; TURNSTILE_SITE?: string; TURNSTILE_SECRET?: string; MAIL_URL?: string; MAIL_KEY?: string; ASSETS: { fetch: (r: Request | URL | string) => Promise<Response> } }
 const sender = (env: Env) => env.MAIL_URL && env.MAIL_KEY ? gmail(env.MAIL_URL, env.MAIL_KEY) : undefined
@@ -24,5 +24,8 @@ export default {
     if (due()) ctx.waitUntil(post(env, ctx, 1))
     return r
   },
-  scheduled: (_: unknown, env: Env, ctx: Ctx) => post(env, ctx, 10),
+  scheduled: async (_: unknown, env: Env, ctx: Ctx) => {
+    await withDb(env.HYPERDRIVE.connectionString, () => remind(db, env.SITE_URL), p => ctx.waitUntil(p)).catch(e => console.error('Reminders:', e.message))
+    return post(env, ctx, 10)
+  },
 }

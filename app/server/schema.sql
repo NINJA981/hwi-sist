@@ -101,3 +101,6 @@ create table if not exists images(v text primary key, data text not null, type t
 
 -- who a meeting is for, when it's picked person by person or by role; empty means the team (or leads) rule decides
 alter table meetings add column if not exists invited jsonb not null default '[]';
+
+-- write to everyone with a seat the day before. It's off until the crew turns it on, because every message counts toward the daily email limit
+alter table events add column if not exists remind boolean not null default false, add column if not exists reminded_at timestamptz;

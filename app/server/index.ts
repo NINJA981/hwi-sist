@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { createApp, headers, shell } from './app.ts'
 import { code } from './auth.ts'
 import { openLocal } from './db-local.ts'
-import { gmail } from './mail.ts'
+import { gmail, remind } from './mail.ts'
 
 process.chdir(new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
 const demo = process.argv.includes('--demo'), port = Number(process.env.PORT ?? (demo ? 8124 : 8125))
@@ -28,5 +28,8 @@ serve({ fetch: app.fetch, port, hostname: process.env.HOST ?? '127.0.0.1' }, () 
   console.log(`HWI SIST ${demo ? '(sample data) ' : ''}is running: ${site}/app`)
   db.one('select 1 from users limit 1').then(u => { if (!u) console.log(`First time here. Setup key: ${setupKey}`) })
 })
+// the live site does this from its hourly timer
+const nudge = () => remind(db, site).catch(e => console.error('Reminders:', e.message))
+if (!demo) { nudge(); setInterval(nudge, 36e5) }
 const stop = () => db.close().finally(() => process.exit(0))
 process.on('SIGINT', stop); process.on('SIGTERM', stop)

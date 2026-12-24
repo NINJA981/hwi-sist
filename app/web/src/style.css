@@ -187,5 +187,6 @@ section .rows+.acts,section .rows+.empty+.acts,section .rows+.empty{margin-top:1
 main>.certpage.tall{max-width:620px}
 @media print{.printall{display:block}.certpage,.certpage.tall{width:100vw;max-width:none!important;aspect-ratio:auto;height:100vh;box-shadow:none;break-after:page;page-break-after:always;print-color-adjust:exact;-webkit-print-color-adjust:exact;margin:0}.printall .acts{display:none}}
 @media print{body:has(.printall) *{visibility:hidden}body:has(.printall) .printall,body:has(.printall) .printall *{visibility:visible}body:has(.printall) .printall{position:absolute;left:0;top:0;width:100%}}
+.mine{display:flex;flex-wrap:wrap;gap:10px;align-items:center;max-width:1000px;margin:0 auto 26px}.mine b{font-size:18px;margin-right:6px}.tcal{margin-top:22px}.remind{margin:-8px 0 22px}
 /* a certificate printed from its own page fills the paper edge to edge */
 @media print{.pub main:has(.certpage){margin:0;padding:0;max-width:none}#root .pub .certpage{margin:0}}

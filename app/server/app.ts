@@ -161,10 +161,25 @@ export const CSP = "default-src 'self'; script-src 'self' https://challenges.clo
 export const headers = async (c: Context, next: () => Promise<void>) => { await next(); for (const [k, v] of Object.entries({ 'Content-Security-Policy': CSP, 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()' })) c.header(k, v) }
 const jpeg = (c: Context, p: Row | undefined | null, cache: string) => c.body(Uint8Array.from(atob(need(p, 'That photo').data), x => x.charCodeAt(0)), 200, { 'Content-Type': 'image/jpeg', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': cache })
 const esc = (s: string) => s.replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`)
+const icsText = (s: string) => s.replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n')
+const icsTime = (v: string | Date) => new Date(v).toISOString().replace(/[-:]|\.\d+/g, '')
+/** Lines are cut at 75 bytes, as the format asks, without splitting a letter. */
+const icsFold = (l: string) => { let out = '', n = 0; for (const ch of l) { const b = Buffer.byteLength(ch); if (n + b > 73) { out += '\r\n '; n = 1 } out += ch; n += b } return out }
+function calendar(t: Row, link: string) {
+  const days: Row[] = t.days?.length > 1 ? t.days : [{ starts_at: t.starts_at, ends_at: t.ends_at, place: t.place }]
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//HWI SIST//Events//EN', ...days.flatMap((d, i) => ['BEGIN:VEVENT', `UID:${sha(t.code).slice(0, 24)}-${i}@hwi-sist`, 'DTSTAMP:' + icsTime(new Date()), 'DTSTART:' + icsTime(d.starts_at), 'DTEND:' + icsTime(d.ends_at ?? +new Date(d.starts_at) + 72e5 as any),
+    'SUMMARY:' + icsText(t.title + (days.length > 1 ? `, ${d.label || 'Day ' + (i + 1)}` : '')), 'LOCATION:' + icsText(d.place || t.place || ''), 'DESCRIPTION:' + icsText('Your ticket: ' + link), 'URL:' + link, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText(t.title), 'TRIGGER:-PT2H', 'END:VALARM', 'END:VEVENT']), 'END:VCALENDAR', ''].map(icsFold).join('\r\n')
+}
 /** WhatsApp and friends don't run our code, so a shared event link needs its name and date in the page itself. */
 export async function shell(q: Q, html: string, path: string, site: string) {
   // the public pages are yellow from the first moment, not white until the code arrives
   if (/^\/(e|apply|t|verify)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
+  const v = /^\/verify\/([A-Za-z0-9]+)\/?$/.exec(path)
+  if (v) {
+    const x = await q.one('select x.name,e.title from certificates x join events e on e.id=x.event_id where x.code=$1 and not x.revoked', [v[1].toUpperCase()]).catch(() => null); if (!x) return html
+    const og = Object.entries({ title: `${x.name}: ${x.title}`, description: 'A certificate from HWI SIST. Open it to check it’s real.', url: site + path, image: site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, s]) => `<meta property="og:${k}" content="${esc(s)}">`).join('')
+    return html.replace(/<title>.*?<\/title>/s, () => `<title>Certificate</title>${og}<meta name="twitter:card" content="summary_large_image">`)
+  }
   const m = /^\/(e|apply)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
   const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place,page from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
   const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : 'Join the HWI SIST crew'
@@ -277,10 +292,16 @@ export function createApp(db: Db, o: Opts) {
     })
     return c.json(r)
   })
-  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.place,e.days,e.status event_status,
+  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.ends_at,e.place,e.days,e.status event_status,
     exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked order by x.kind='participant' desc limit 1) certificate
     from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
   pub.get('/ticket/:k', async c => { await slow(c, 'tk', 300); const { id, entry_id, event_id, ...t } = await ticket(db, c.req.param('k')); return c.json(t) })
+  // the event as a calendar file, one entry a day, with the ticket link inside
+  pub.get('/ticket/:k/calendar.ics', async c => {
+    await slow(c, 'tk', 300); const t = await ticket(db, c.req.param('k'))
+    if (!t.starts_at || !t.active || t.status != 'confirmed' || t.event_status == 'cancelled') fail(409, 'There’s nothing to add to a calendar.')
+    return c.body(calendar(t, `${o.site}/t/${t.code}`), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="hwi-event.ics"', 'Cache-Control': 'no-store' })
+  })
   pub.post('/ticket/:k/cancel', async c => {
     await db.tx(async q => {
       const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for update', [t.event_id])
@@ -430,7 +451,7 @@ export function createApp(db: Db, o: Opts) {
   simple('sponsors', 'sponsors', 'the sponsor', z.strictObject({ name: R(), contact: S(), stage: z.enum(['idea', 'contacted', 'talking', 'agreed', 'received', 'declined']), amount: z.number().int().min(0).max(1e9), next_step: S(), note: S(5000), owner: Id }), 'sponsors.manage', 'x.id desc', 'sponsors.manage', false)
 
   // ---------- events
-  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page }).partial()
+  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page, remind: z.boolean() }).partial()
   /** With days listed, the event starts with the first and ends with the last. */
   const slugFor = (t: string) => (t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
   const span = (b: Row) => {
@@ -643,6 +664,21 @@ export function createApp(db: Db, o: Opts) {
     const e = await certEvent(c); if (!['live', 'done'].includes(e.status)) fail(409, 'Certificates can go out once the event has started.')
     const n = await db.tx(async q => { const l = await q.all(`select u.id,u.name,u.email,k.job from event_crew k join users u on u.id=k.user_id where k.event_id=$1 and not exists(select 1 from certificates x where x.event_id=$1 and x.user_id=u.id and x.kind='crew')`, [e.id]); for (const p of l) await q.all(`insert into certificates(code,event_id,name,email,kind,note,user_id,issued_by) values($1,$2,$3,$4,'crew',$5,$6,$7)`, [code(10), e.id, p.name, p.email, p.job || 'crew', p.id, c.var.u.id]); if (l.length) await log(q, c.var.u, `Issued ${l.length} crew certificates for “${e.title}”`, 'event', e.id); return l.length })
     return c.json({ issued: n })
+  })
+  // a pasted list, for a whole results sheet at once. Pasting it again adds only what's new.
+  api.post('/events/:id/certificates/many', async c => {
+    const e = await certEvent(c); if (!['live', 'done'].includes(e.status)) fail(409, 'Certificates can go out once the event has started.')
+    const b = await body(c, z.strictObject({ kind: z.enum(KINDS), people: z.array(z.strictObject({ name: R(100), note: S(120), email: z.union([z.literal(''), Email]) })).min(1).max(200) }))
+    const n = await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for update', [e.id]); let n = 0
+      for (const p of b.people) {
+        const a = p.email ? await q.one('select id from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, p.email]) : undefined
+        if (await q.one(`select 1 from certificates where event_id=$1 and kind=$2 and (attendee_id=$3::int or lower(name)=lower($4) and note=$5 and (email=$6 or email='' or $6=''))`, [e.id, b.kind, a?.id ?? null, p.name, p.note, p.email])) continue
+        await insert(q, 'certificates', { code: code(10), event_id: e.id, ...p, kind: b.kind, attendee_id: a?.id ?? null, issued_by: c.var.u.id }); n++
+      }
+      if (n) await log(q, c.var.u, `Issued ${n} ${b.kind} certificates for “${e.title}”`, 'event', e.id); return n
+    })
+    return c.json({ issued: n, skipped: b.people.length - n })
   })
   // every certificate of the event with its design, to print them all at once
   api.get('/events/:id/certificates', async c => { const e = await certEvent(c); return c.json({ design: designFor(await setting('certificate'), e.cert), event: { title: e.title, starts_at: e.starts_at, ends_at: e.ends_at, days: e.days, place: e.place, site: o.site }, list: await db.all(`select code,name,kind,note,issued_at from certificates where event_id=$1 and not revoked order by kind<>'winner',kind,name`, [e.id]) }) })

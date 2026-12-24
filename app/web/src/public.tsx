@@ -82,11 +82,14 @@ const Got = ({ g, note }: { g: Row; note?: string }) => <><h2 tabIndex={-1} ref=
 const ok = (t: Row) => t.active && t.status == 'confirmed'
 const hail = (t: Row) => !ok(t) || t.event_status == 'cancelled' ? t.name : t.event_status == 'done' ? t.checked_in_at ? `Thanks for coming, ${first(t.name)}.` : t.name : t.checked_in_at ? `Welcome, ${first(t.name)}.` : t.event_status == 'live' ? `It’s on, ${first(t.name)}.` : `You’re in, ${first(t.name)}.`
 const soon = (t: Row) => ok(t) && ['approved', 'open'].includes(t.event_status) && t.starts_at && +new Date(t.starts_at) > Date.now() ? ` is ${inDays(t.starts_at)}.` : ''
+/** Opens Google Calendar with the event filled in. It links the public page, not the ticket, which is private. */
+const gcal = (t: Row) => { const f = (v: string | number) => new Date(v).toISOString().replace(/[-:]|\.\d+/g, ''); return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: f(t.starts_at) + '/' + f(t.ends_at ?? +new Date(t.starts_at) + 72e5), location: t.place ?? '', details: location.origin + '/e/' + t.slug }) }
 function Ticket({ code }: { code: string }) {
   const q = useApi('/public/ticket/' + encodeURIComponent(code)), [img, setImg] = useState('')
   useEffect(() => { QRCode.toDataURL(location.origin + '/t/' + code, { margin: 1, width: 640, errorCorrectionLevel: 'M' }).then(setImg) }, [code])
   return <Load q={q}>{t => <><T t="Your ticket" /><article className="ticket"><div><h1 style={{ '--n': longest(hail(t)) } as any}>{hail(t)}</h1><p className="lead">{t.title}{soon(t)}</p><p>{hail(t) != t.name && <><b>{t.name}</b><br /></>}{t.team_name && <>Team {t.team_name}<br /></>}{t.days?.length > 1 ? t.days.map((d: Row, i: number) => <Fragment key={i}>{d.label || `Day ${i + 1}`}: {range(d.starts_at, d.ends_at)}<br /></Fragment>) : when(t.starts_at)}<br />{t.place}</p></div>{!t.active || t.status == 'cancelled' ? <p className="stamp">Cancelled</p> : t.status == 'waitlisted' ? <p className="stamp">On the waiting list</p> : <figure><img src={img || undefined} alt={'Ticket code ' + t.code} width="320" height="320" /><figcaption>{t.code}</figcaption></figure>}</article>
     {t.checked_in_at && <section className="card"><h2>You’re checked in.</h2>{['live', 'done'].includes(t.event_status) && !t.reviewed && <Form go="Send" init={{ rating: '' }} fields={[{ k: 'rating', label: 'How was it?', type: 'select', req: true, opts: [[5, '5, loved it'], [4, '4, good'], [3, '3, fine'], [2, '2, not great'], [1, '1, bad']] }, { k: 'good', label: 'What worked', type: 'long' }, { k: 'better', label: 'What should change', type: 'long' }]} save={v => act(`/public/ticket/${code}/feedback`, 'POST', v, 'Thank you. The next one will be better for it.')} />}{t.reviewed && <p>Thanks for the feedback.</p>}{t.certificate && <A className="btn" href={'/verify/' + t.certificate}>Your certificate</A>}</section>}
+    {ok(t) && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && t.starts_at && <div className="acts tcal"><a className="btn" href={`/api/public/ticket/${code}/calendar.ics`}>Add to calendar</a>{!(t.days?.length > 1) && <a className="btn line" href={gcal(t)} target="_blank" rel="noopener noreferrer">Google Calendar</a>}</div>}
     {t.active && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && <p className="hint">Can’t make it? <Sure ask="Give up your seat?" className="link" run={() => act(`/public/ticket/${code}/cancel`, 'POST', undefined, 'Done. Someone on the waiting list may get it.')}>Give your seat to someone else</Sure></p>}</>}</Load>
 }
 function Apply() {
@@ -97,6 +100,12 @@ function Apply() {
 /** For someone holding a certificate whose QR code they can't scan. */
 const TypeCode = () => <Form go="Check it" fields={[{ k: 'code', label: 'Code on the certificate', req: true, hint: 'The 10 letters and numbers at the end of the web address.' }]} save={v => { const k = v.code.trim().replace(/^.*\/verify\//i, '').replace(/[^a-z0-9]/gi, '').toUpperCase(); if (k) go('/verify/' + k) }} />
 const Check = () => <><T t="Check a certificate" /><h1>Is it real?</h1><p className="lead">Scan the QR code on the certificate, or type its code here.</p><section className="card"><TypeCode /></section></>
+/** For the person the certificate is about: LinkedIn's own form with everything filled in, and a link to send. */
+function Mine({ x }: { x: Row }) {
+  const url = x.site + '/verify/' + x.code, d = new Date(x.issued_at), t = x.design.texts?.[x.kind]?.heading || 'Certificate'
+  const add = 'https://www.linkedin.com/profile/add?' + new URLSearchParams({ startTask: 'CERTIFICATION_NAME', name: `${t}, ${x.title}`, organizationName: x.design.org || 'HWI SIST', issueYear: String(d.getFullYear()), issueMonth: String(d.getMonth() + 1), certUrl: url, certId: x.code })
+  return <div className="mine noprint"><b>Is it yours?</b><a className="btn" href={add} target="_blank" rel="noopener noreferrer">Add to LinkedIn profile</a>{'share' in navigator && <button type="button" className="btn line" onClick={() => navigator.share({ title: `${x.name}: ${x.title}`, url }).catch(() => {})}>Share</button>}<Copy text={url}>Copy link</Copy></div>
+}
 /** What a scanned QR code opens: first the answer, then the details to compare with the paper, then the certificate itself. */
 function Verify({ code }: { code: string }) {
   const sample = code.toUpperCase() == 'SAMPLE', q = useApi(sample ? null : '/public/verify/' + encodeURIComponent(code))
@@ -105,5 +114,6 @@ function Verify({ code }: { code: string }) {
   return <Load q={q}>{x => <><T t={x.revoked ? 'Withdrawn certificate' : 'Certificate'} />
     <section className={'proof noprint' + (x.revoked ? ' bad' : '')}><h1>{x.revoked ? 'This certificate was withdrawn.' : 'This certificate is real.'}</h1><p>{x.revoked ? 'HWI SIST issued it, then took it back. It’s no longer valid.' : 'HWI SIST issued it. Check that these details match the one you were given.'}</p>
       <dl className="facts"><dt>Name</dt><dd>{x.name}</dd><dt>For</dt><dd>{x.title}</dd><dt>As</dt><dd>{kindName(x.kind)}{x.note && x.kind != 'participant' ? ', ' + x.note : ''}</dd><dt>Issued</dt><dd>{date(x.issued_at)}</dd><dt>Code</dt><dd>{x.code}</dd></dl></section>
+    {!x.revoked && <Mine x={x} />}
     {!x.revoked && <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
 }

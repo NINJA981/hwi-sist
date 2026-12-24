@@ -162,7 +162,7 @@ function Placing({ d, l, set, sel, pick, has, again }: { d: Row; l: Layout; set:
 
 /** The certificates part of an event's report: design, issue, add by hand, print, email. */
 export function CertSection({ e, list, every, setEvery }: { e: Row; list: Row[]; every: boolean; setEvery: (v: boolean) => void }) {
-  const [design, setDesign] = useState(false), [one, setOne] = useState(false), open = ['live', 'done'].includes(e.status), unsent = list.filter(x => x.email && !x.mailed_at && !x.revoked).length
+  const [design, setDesign] = useState(false), [one, setOne] = useState(false), [many, setMany] = useState(false), open = ['live', 'done'].includes(e.status), unsent = list.filter(x => x.email && !x.mailed_at && !x.revoked).length
   const issued = (x: any, what: string) => { if (x) toast(x.issued ? `Issued ${x.issued} ${what}.` : 'Everyone already has one.') }
   return <section className="certs"><h2>Certificates</h2>
     <div className="acts col">
@@ -171,14 +171,26 @@ export function CertSection({ e, list, every, setEvery }: { e: Row; list: Row[];
       <Busy disabled={e.status != 'done'} run={async () => issued(await act(`/events/${e.id}/certificates`, 'POST', { every }), 'participant certificates')}>Issue to everyone who came</Busy>
       <Busy disabled={!open} run={async () => issued(await act(`/events/${e.id}/certificates/crew`, 'POST'), 'crew certificates')}>Issue to the crew</Busy>
       <button className="btn line" disabled={!open} onClick={() => setOne(true)}>Add one by hand</button>
+      <button className="btn line" disabled={!open} onClick={() => setMany(true)}>Paste a list</button>
       {e.status != 'done' && <p className="hint">Participant certificates go out once the event is finished. Winners, crew and guests can get theirs from the start.</p>}
       {list.length > 0 && <a className="btn line" href={`/app/events/${e.id}/certificates`} target="_blank">Print them all</a>}
       {unsent > 0 && <Busy run={async () => { const x: any = await act(`/events/${e.id}/certificates/mail`, 'POST'); if (x) toast(`${x.mailed} put in the outbox.`) }}>{`Email ${unsent} of them`}</Busy>}
     </div>
     <ul className="plain">{list.map(x => <li key={x.code}><a href={'/verify/' + x.code} target="_blank">{x.name}</a> <span className="hint">{kindName(x.kind)}{x.note && x.kind != 'participant' ? ', ' + x.note : ''}{x.revoked ? ', withdrawn' : x.mailed_at ? ', emailed' : ''}</span></li>)}</ul>
     {design && <Panel wide title="Certificate design" close={() => setDesign(false)}><EventDesign e={e} /></Panel>}
+    {many && <Panel title="Certificates from a list" close={() => setMany(false)}><PasteList e={e} done={() => setMany(false)} /></Panel>}
     {one && <Panel title="Add a certificate" close={() => setOne(false)}><Form go="Issue it" init={{ kind: 'winner', name: '', email: '', note: '' }} fields={[{ k: 'kind', label: 'Kind', type: 'select', opts: CERT_KINDS.map(([k, n]) => [k, n]) }, { k: 'name', label: 'Name on it', req: true }, { k: 'note', label: 'Note', hint: 'Goes where {note} is in the wording: “first place”, “a speaker”, “front desk”.' }, { k: 'email', label: 'Email', type: 'email', hint: 'Optional. To send it to them.' }]} save={async v => { if (await act(`/events/${e.id}/certificates/one`, 'POST', v, 'Issued.')) setOne(false) }} /></Panel>}
   </section>
+}
+/** One person a line: name, then what they won, then an email, copied from a sheet or typed with commas. The email can be anywhere. */
+export const readList = (t: string) => t.split(/\r?\n/).filter(l => l.trim()).map(l => { const c = l.split(l.includes('\t') ? '\t' : ',').map(s => s.trim()), i = c.findIndex(s => /^\S+@\S+\.\S+$/.test(s)), rest = c.filter((s, j) => s && j != i); return { name: rest[0] ?? '', note: rest.slice(1).join(', '), email: i < 0 ? '' : c[i].toLowerCase() } })
+function PasteList({ e, done }: { e: Row; done: () => void }) {
+  const [kind, setKind] = useState('winner'), [text, setText] = useState(''), l = readList(text), bad = l.filter(p => !p.name).length, over = l.length > 200
+  return <div className="form"><Chips legend="Kind" opts={CERT_KINDS.map(([k, n]) => [k, n])} v={kind} set={setKind} />
+    <Box label="One person a line" wide hint="Name, what for, email. Copy the rows from a spreadsheet, or type them with commas. Only the name is needed."><textarea rows={7} value={text} placeholder={'Asha R, first place, asha@example.com\nVikram S, second place'} onChange={x => setText(x.target.value)} /></Box>
+    {l.length > 0 && <div className="scroll"><table><thead><tr><th>Name on it</th><th>For</th><th>Email</th></tr></thead><tbody>{l.slice(0, 200).map((p, i) => <tr key={i}><td>{p.name || <span className="late">No name</span>}</td><td>{p.note}</td><td>{p.email}</td></tr>)}</tbody></table></div>}
+    {over && <p className="late">That’s {l.length} people. Paste up to 200 at a time.</p>}
+    <div className="acts"><Busy disabled={!l.length || !!bad || over} run={async () => { const r: any = await act(`/events/${e.id}/certificates/many`, 'POST', { kind, people: l }); if (r) { toast(`Issued ${r.issued}.${r.skipped ? ` ${r.skipped} already had one.` : ''}`); done() } }}>{l.length ? `Issue ${l.length}` : 'Issue them'}</Busy><span className="hint">Nothing is emailed until you press Email.</span></div></div>
 }
 function EventDesign({ e }: { e: Row }) {
   const q = useApi<Row>('/certificate-design')
