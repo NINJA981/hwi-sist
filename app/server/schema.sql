@@ -144,3 +144,13 @@ create index if not exists att_email on attendees(lower(email));
 -- voted is emptied when voting ends.
 create table if not exists polls(event_id int primary key references events(id) on delete cascade, yes int not null default 0, no int not null default 0, closed boolean not null default false);
 create table if not exists voted(event_id int not null references events(id) on delete cascade, user_id int not null references users(id) on delete cascade, primary key(event_id,user_id));
+
+-- meals and swag, collected with the ticket. ask: a question from the form whose answer shows when someone's scanned (veg, T-shirt size).
+create table if not exists items(id serial primary key, event_id int not null references events(id) on delete cascade, name text not null, kind text not null default 'meal' check(kind in('meal','swag')), each int not null default 1 check(each>0), stock int, ask text not null default '', closed boolean not null default false, created_at timestamptz not null default now());
+create index if not exists item_event on items(event_id);
+create table if not exists taken(item_id int not null references items(id) on delete cascade, attendee_id int not null references attendees(id) on delete cascade, nth int not null, at timestamptz not null default now(), by int references users(id) on delete set null, primary key(item_id,attendee_id,nth));
+create index if not exists taken_by on taken(attendee_id);
+
+-- every team lead can use the Outbox. The marker makes this happen once, so unticking it in Settings later sticks.
+with once as (insert into settings values('leads_outbox','true') on conflict do nothing returning key)
+update roles set caps=caps||'["outbox.send"]'::jsonb where rank=3 and not caps @> '["outbox.send"]' and exists(select 1 from once);

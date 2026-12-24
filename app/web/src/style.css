@@ -218,3 +218,5 @@ html:has(.screen){--sb:#09090b;--st:#fff}
 @media(max-width:460px){.board.five{grid-template-columns:minmax(0,1fr)}}
 .cols>.form{align-content:start}
 .agenda .on h3,.screen .agenda .on h3{color:var(--k)}
+.answer{display:inline-block;background:#fff;color:var(--k);border-radius:10px;padding:4px 16px;margin-bottom:12px;font:850 clamp(26px,5vw,48px)/1.15 var(--an);overflow-wrap:anywhere}.result .acts{margin-top:14px}.result .acts:empty{display:none}
+.result:is(.yes,.no) .btn{background:none;color:#fff;border-color:#fff}.result:is(.yes,.no) .btn:hover{background:#fff;color:var(--k)}

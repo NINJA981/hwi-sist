@@ -3,6 +3,7 @@ import type { Context, Hono } from 'hono'
 import * as z from 'zod'
 import { code, limited, sha, token } from './auth.ts'
 import { Drive } from './content.ts'
+import { mine } from './counter.ts'
 import type { Db, Q, Row } from './db.ts'
 import { Email, Link, R, S, When, body, can, dayMs, fail, insert, log, mail, must, need, num, update, type C, type Env, type Opts } from './kit.ts'
 
@@ -52,6 +53,7 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, human }: Tool
     await slow(c, 'day', 900); const t = await holder(db, c.req.param('k')), here = !!t.checked_in_at
     return c.json({
       ...await screen(db, t), here, wifi: here && t.status == 'live' && t.live.wifi?.name ? t.live.wifi : null,
+      items: await mine(db, t.id, t.aid),
       team: await db.all('select name,checked_in_at is not null here from attendees where entry_id=$1 and active order by id', [t.entry_id]),
       asks: await db.all('select d.id,d.body,d.place,d.status,d.created_at,u.name helper from desk d left join users u on u.id=d.taken_by where d.attendee_id=$1 order by d.id desc limit 5', [t.aid]),
       project: await db.one('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=$1', [t.entry_id]) ?? null,
