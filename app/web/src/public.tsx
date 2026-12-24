@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useHuman } from './human'
+import { CertView, PaperSize } from './cert'
 import { first, inDays, longest } from './hello'
 import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, plural, time, toast, useApi, when, type Field, type Row } from './ui'
 
@@ -95,5 +96,5 @@ function Apply() {
 }
 function Verify({ code }: { code: string }) {
   const q = useApi('/public/verify/' + encodeURIComponent(code))
-  return <Load q={q}>{x => <><T t="Certificate" />{x.revoked ? <><h1>This certificate was withdrawn.</h1><p className="lead">It’s no longer valid.</p></> : <article className="cert"><Ring v={1} size={150} /><p>HackWithIndia SIST</p><h1>{x.name}</h1><p className="lead">was there for {x.title}{x.starts_at && ', ' + date(x.starts_at)}, and saw it through.</p><footer><span>Issued {date(x.issued_at)}</span><span>Check it at {location.host}/verify/{x.code}</span></footer></article>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
+  return <Load q={q}>{x => <><T t="Certificate" />{x.revoked ? <><h1>This certificate was withdrawn.</h1><p className="lead">It’s no longer valid.</p></> : <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
 }

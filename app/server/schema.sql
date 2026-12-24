@@ -76,3 +76,28 @@ alter table tasks add column if not exists before int;
 create table if not exists visits(attendee_id int not null references attendees(id) on delete cascade, event_id int not null references events(id), day int not null default 0, at timestamptz not null default now(), by int references users(id), primary key(attendee_id,day));
 create index if not exists visit_event on visits(event_id,day);
 insert into visits(attendee_id,event_id,day,at,by) select id,event_id,0,checked_in_at,checked_in_by from attendees where checked_in_at is not null on conflict do nothing;
+
+-- a meeting just for the club's leads (department leads and up), rather than one team or the whole club
+alter table meetings add column if not exists leads boolean not null default false;
+
+-- a person's LinkedIn, GitHub and Instagram, alongside the one other link they already had
+alter table users add column if not exists socials jsonb not null default '{}';
+
+-- certificates come in kinds (participant, winner, crew, guest), can go to someone who isn't an attendee, and can be emailed
+alter table certificates add column if not exists kind text not null default 'participant';
+alter table certificates add column if not exists note text not null default '';
+alter table certificates add column if not exists user_id int references users(id) on delete set null;
+alter table certificates add column if not exists email text not null default '';
+alter table certificates add column if not exists mailed_at timestamptz;
+alter table certificates alter column attendee_id drop not null;
+alter table certificates drop constraint if exists certificates_attendee_id_key;
+create unique index if not exists cert_attendee_kind on certificates(attendee_id, kind) where attendee_id is not null;
+create unique index if not exists cert_crew on certificates(event_id, user_id, kind) where user_id is not null;
+create index if not exists cert_event on certificates(event_id);
+-- an event's own certificate design: only what differs from the club's design
+alter table events add column if not exists cert jsonb not null default '{}';
+-- pictures for certificates (logos, signatures, backgrounds), public because certificates are
+create table if not exists images(v text primary key, data text not null, type text not null, created_by int references users(id) on delete set null, created_at timestamptz not null default now());
+
+-- who a meeting is for, when it's picked person by person or by role; empty means the team (or leads) rule decides
+alter table meetings add column if not exists invited jsonb not null default '[]';

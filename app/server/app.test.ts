@@ -199,7 +199,7 @@ test('a crew profile and its photo are public only while that person says so', a
   const v = (await call('mem', 'GET', '/me')).d.me.photo; assert.ok(v.length >= 16)
   assert.deepEqual(await crew(), []); assert.equal((await call(null, 'GET', '/public/photo/' + v)).s, 404, 'a private photo has no public address')
   await call('mem', 'PATCH', '/profile', { ...me, publish: true })
-  const [p] = await crew(); assert.deepEqual(Object.keys(p).sort(), ['ask', 'bio', 'late', 'link', 'name', 'photo', 'team', 'title']); assert.equal(p.late, 'awake')
+  const [p] = await crew(); assert.deepEqual(Object.keys(p).sort(), ['ask', 'bio', 'late', 'link', 'name', 'photo', 'socials', 'team', 'title']); assert.equal(p.late, 'awake')
   const r = REAL ? null : await app.request('/api/public/photo/' + v); if (r) { assert.equal(r.status, 200); assert.equal(r.headers.get('content-type'), 'image/jpeg'); assert.equal((await r.arrayBuffer()).byteLength, 303) }
   assert.equal((await call('design', 'DELETE', `/people/${ids.mem}/photo`)).s, 403); assert.equal((await call('pres', 'DELETE', `/people/${ids.mem}/photo`)).s, 200)
   assert.equal((await crew())[0].photo, ''); assert.equal((await call(null, 'GET', '/public/photo/' + v)).s, 404); await call('mem', 'PATCH', '/profile', me)
@@ -231,6 +231,10 @@ test('a new event comes with the club checklist, and its due dates follow the ev
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { starts_at: later })).s, 200)
   assert.equal((await mine()).find((x: any) => x.title == 'Book the venue').due, new Date(+new Date(later) - 21 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
   assert.equal((await call('pres', 'POST', `/events/${e.id}/checklist`)).d.added, 0, 'adding it again adds nothing twice')
+  const bare = (await call('pres', 'POST', '/events', { title: 'No checklist', checklist: false })).d; assert.equal(bare.tasks, 0, 'an event can start without it')
+  const l = (await call('pres', 'GET', `/events/${bare.id}/checklist`)).d; assert.ok(l.length >= 10 && l.every((i: any) => !i.have))
+  assert.equal((await call('pres', 'POST', `/events/${bare.id}/checklist`, { titles: ['Book the venue', 'Announce it'] })).d.added, 2, 'only what was picked')
+  assert.deepEqual((await call('pres', 'GET', `/events/${bare.id}/checklist`)).d.filter((i: any) => i.have).map((i: any) => i.title).sort(), ['Announce it', 'Book the venue'])
   // approved, then the date falls through: it can still be changed, or cleared until it's confirmed
   for (const to of ['proposed', 'approved']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { title: 'Checklist event, renamed', place: 'Hall 2' })).s, 200)
@@ -287,4 +291,43 @@ test('the crew can write to everyone with a seat', async () => {
   const m = (await call('pres', 'GET', '/outbox')).d, all = Array.isArray(m) ? m : m.list ?? m.waiting ?? []
   assert.ok(JSON.stringify(all).includes('Bring a laptop'))
   assert.equal((await call('vol', 'POST', `/events/${e.id}/message`, { to: 'seated', subject: 'x', body: 'y' })).s, 403)
+})
+
+test('a meeting can be just for the club leads, and only leads see it coming up', async () => {
+  const m = (await call('pres', 'POST', '/meetings', { title: 'Leads sync', starts_at: soon(5), place: 'Room 1', team: null, leads: true, agenda: '' })).d
+  assert.equal(m.leads, true)
+  assert.ok((await call('design', 'GET', '/today')).d.meetings.some((x: any) => x.id == m.id), 'a department lead sees it')
+  assert.ok(!(await call('mem', 'GET', '/today')).d.meetings.some((x: any) => x.id == m.id), 'a member doesn’t')
+  assert.equal((await call('design', 'POST', '/meetings', { title: 'Mine', starts_at: soon(5), place: '', team: null, leads: true, agenda: '' })).s, 403, 'only people over every team can call one')
+})
+
+test('profiles take LinkedIn, GitHub and Instagram as a link or a username', async () => {
+  assert.equal((await call('mem', 'PATCH', '/profile', { name: 'Sample Member', bio: '', late: '', ask: '', link: '', publish: false, socials: { linkedin: 'linkedin.com/in/sample-member/', github: '@samplemember', instagram: 'https://www.instagram.com/sample.member' } })).s, 200)
+  const me = (await call('mem', 'GET', '/me')).d.me
+  assert.deepEqual(me.socials, { linkedin: 'https://www.linkedin.com/in/sample-member', github: 'https://www.github.com/samplemember', instagram: 'https://www.instagram.com/sample.member' })
+  assert.equal((await call('mem', 'PATCH', '/profile', { name: 'Sample Member', bio: '', late: '', ask: '', link: '', publish: false, socials: { github: 'https://evil.example/github.com' } })).s, 400, 'another site is refused')
+  assert.equal((await call('mem', 'PATCH', '/profile', { name: 'Sample Member', bio: '', late: '', ask: '', link: '', publish: false, socials: { linkedin: 'javascript:alert(1)' } })).s, 400)
+})
+
+test('a meeting can be for picked people only, and only they see it', async () => {
+  const m = (await call('pres', 'POST', '/meetings', { title: 'Picked', starts_at: soon(6), place: '', team: null, agenda: '' })).d
+  assert.equal((await call('pres', 'PATCH', `/meetings/${m.id}`, { invited: [ids.mem] })).s, 200)
+  assert.ok((await call('mem', 'GET', '/today')).d.meetings.some((x: any) => x.id == m.id))
+  assert.ok(!(await call('vol', 'GET', '/today')).d.meetings.some((x: any) => x.id == m.id))
+  assert.equal((await call('pres', 'GET', `/meetings/${m.id}/emails`)).d.length, 1)
+  assert.equal((await call('mem', 'GET', `/meetings/${m.id}/emails`)).s, 403)
+})
+
+test('certificates: winners and crew by hand, a design per event, emailed once', async () => {
+  const e = (await call('pres', 'POST', '/events', { title: 'Cert night', team: null, checklist: false })).d
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/one`, { kind: 'winner', name: 'W', note: 'first place' })).s, 409, 'not before it starts')
+  await db.all(`update events set status='done' where id=$1`, [e.id])
+  const w = (await call('pres', 'POST', `/events/${e.id}/certificates/one`, { kind: 'winner', name: 'Win Ner', note: 'first place', email: 'win@example.com' })).d
+  assert.equal((await call('pres', 'PUT', `/events/${e.id}/cert`, { design: { style: 'bold', texts: { winner: { heading: 'Champion', body: 'for {note}' } } } })).s, 200)
+  assert.equal((await call('pres', 'PUT', `/events/${e.id}/cert`, { design: { logo: 'javascript:alert(1)' } })).s, 400)
+  const v = (await call(null, 'GET', `/public/verify/${w.code}`)).d
+  assert.equal(v.design.style, 'bold'); assert.equal(v.design.texts.winner.heading, 'Champion'); assert.ok(v.design.texts.participant.heading, 'the rest follows the club')
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/mail`)).d.mailed, 1)
+  assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/mail`)).d.mailed, 0, 'not twice')
+  assert.equal((await call('mem', 'PUT', `/events/${e.id}/cert`, { design: {} })).s, 403)
 })

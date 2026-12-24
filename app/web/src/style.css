@@ -108,3 +108,66 @@ html:has(.pub:not(.preview) .tone-black){--sb:#09090b;--st:#fff}html:has(.pub:no
 .blockedit{margin-top:18px;background:var(--f);border-radius:14px;padding:18px!important;border:0!important}.blockedit legend{font-size:18px}.items{display:grid;gap:12px;margin:8px 0 12px}.items li{background:#fff;border-radius:10px;padding:12px 14px}.items .row b{margin-right:4px}
 .tones .chips i{display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #8a8a95;margin-right:8px;vertical-align:-2px}.chips.days{margin-bottom:20px}
 @media(max-width:900px){.studio{grid-template-columns:1fr}.look{position:static}.preview{max-height:none}.sched li{grid-template-columns:1fr;gap:2px}}
+.one select{flex:1;min-height:46px;padding:10px 13px;border:1.5px solid #8a8a95;border-radius:9px;background:#fff;margin:0}.one select:focus{outline:3px solid var(--y);border-color:var(--k)}.one .btn{flex:none}
+.picks li{border-bottom:1px solid var(--l);padding:4px 0}.picks small{display:block}
+/* rows in one list share their columns, so a name or date lines up even when another row leaves that column empty */
+@media(min-width:761px){.rows:has(>li>*>.ring){display:grid;grid-template-columns:auto minmax(0,1fr) repeat(6,auto)}.rows:has(>li>*>.ring)>li{display:grid;grid-column:1/-1;grid-template-columns:subgrid}
+.rows:has(>li>*>.ring)>li>*{grid-column:1/-1;grid-template-columns:subgrid;column-gap:0}.rows:has(>li>*>.ring)>li>*>:not(:first-child):not(:empty){margin-left:18px}.rows:has(>li>*>.ring)>li>*>.ring+*{margin-left:18px}}
+section .rows+.acts,section .rows+.empty+.acts,section .rows+.empty{margin-top:18px}
+.socials{display:flex;flex-wrap:wrap;gap:8px 18px}.socials a{font-weight:700}
+/* certificates: drawn at A4 proportions, everything sized to the page so the preview and the print match */
+.certpage{--paper:#fff;--ink:#111;--acc:#fac800;position:relative;width:100%;aspect-ratio:297/210;container-type:inline-size;background:var(--paper) center/cover no-repeat;color:var(--ink);overflow:hidden;box-shadow:0 1px 3px #0002,0 12px 40px -12px #0003;text-align:center}
+.certpage.tall{aspect-ratio:210/297}
+.certpage .cin{position:absolute;inset:5cqi;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:2cqi}
+.certpage.tall .cin{inset:7cqi}
+.certpage header{display:flex;flex-direction:column;align-items:center;gap:1cqi}
+.certpage .clogo{max-height:9cqi;max-width:30cqi;object-fit:contain}
+.certpage .corg{margin:0;font:700 1.6cqi/1.2 "Hanken Grotesk",Arial,sans-serif;letter-spacing:.2em;text-transform:uppercase}
+.certpage .cmid{display:flex;flex-direction:column;align-items:center;gap:1.2cqi;max-width:80cqi}
+.certpage .chead{margin:0;font-size:3.4cqi;line-height:1.1;color:var(--ink)}
+.certpage .cintro{margin:0;font-size:1.7cqi;opacity:.75}
+.certpage .cname{margin:.5cqi 0;font-size:7cqi;line-height:1;overflow-wrap:anywhere;color:var(--ink)}
+.certpage .cbody{margin:0;font-size:2cqi;line-height:1.45;max-width:64cqi}
+.certpage .csigns{display:flex;justify-content:center;gap:8cqi;width:100%}
+.certpage .csigns>div{display:flex;flex-direction:column;align-items:center;min-width:18cqi;font-size:1.4cqi}
+.certpage .csigns img{height:6cqi;max-width:22cqi;object-fit:contain;mix-blend-mode:multiply}
+.certpage .csigns i{height:6cqi}
+.certpage .csigns b{border-top:.15cqi solid currentColor;padding-top:.6cqi;width:100%;font-weight:700}
+.certpage .csigns span{opacity:.7}
+.certpage footer{display:flex;align-items:flex-end;justify-content:space-between;gap:2cqi;width:100%;font:1.15cqi/1.3 "Hanken Grotesk",Arial,sans-serif;opacity:.8}
+.certpage footer span{flex:1}.certpage footer span:first-child{text-align:left}.certpage footer span:last-child{text-align:right}
+.certpage .cqr{width:7cqi;height:7cqi}
+.certpage.tall .cname{font-size:9cqi}.certpage.tall .chead{font-size:4.6cqi}.certpage.tall .cbody{font-size:2.8cqi;max-width:76cqi}.certpage.tall .cintro{font-size:2.4cqi}.certpage.tall footer{font-size:1.6cqi}.certpage.tall .cqr{width:10cqi;height:10cqi}.certpage.tall .corg{font-size:2.2cqi}
+/* lettering */
+.cf-serif .chead,.cf-serif .cname,.cf-serif .cbody,.cf-serif .cintro{font-family:Georgia,"Times New Roman",serif;font-weight:400}
+.cf-serif .cname{font-style:italic}
+.cf-sans .chead,.cf-sans .cname,.cf-sans .cbody,.cf-sans .cintro{font-family:"Hanken Grotesk",Arial,sans-serif}
+.cf-sans .cname{font-weight:700;letter-spacing:-.02em}
+.cf-display .chead,.cf-display .cname{font-family:var(--an);font-weight:800;text-transform:uppercase;letter-spacing:-.01em}
+.cf-display .cbody,.cf-display .cintro{font-family:"Hanken Grotesk",Arial,sans-serif}
+/* styles */
+.cs-classic::before{content:"";position:absolute;inset:2.2cqi;border:.5cqi double var(--acc);outline:.15cqi solid var(--acc);outline-offset:-1.4cqi;pointer-events:none}
+.cs-classic .chead{text-transform:uppercase;letter-spacing:.14em;font-size:2.6cqi}
+.cs-classic .cname::after{content:"";display:block;width:24cqi;height:.25cqi;margin:2cqi auto 0;background:var(--acc)}
+.cs-modern{text-align:left}.cs-modern::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3cqi;background:var(--acc)}
+.cs-modern .cin,.cs-modern header,.cs-modern .cmid{align-items:flex-start}.cs-modern .cin{left:9cqi}.cs-modern .csigns{justify-content:flex-start}
+.cs-bold::before{content:"";position:absolute;left:0;right:0;top:0;height:30%;background:var(--acc)}
+.cs-bold .cname{font-size:8.5cqi}.cs-bold .chead{text-transform:uppercase;letter-spacing:.08em}
+.cs-minimal .chead{font-size:1.6cqi;text-transform:uppercase;letter-spacing:.3em;opacity:.75}
+.cs-minimal .cname{font-size:6cqi}.cs-minimal::before{content:"";position:absolute;left:5cqi;right:5cqi;bottom:4cqi;height:.12cqi;background:var(--acc)}
+/* the designer */
+.cstudio .look .certpage{max-width:100%}
+.cstudio fieldset{border:0;padding:0;margin:0 0 14px;grid-column:1/-1}.cstudio legend{font-weight:700;margin-bottom:6px}
+.colour{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--l);border-radius:99px;padding:4px 12px 4px 4px;cursor:pointer}
+.colour input{width:28px;height:28px;border:0;padding:0;border-radius:50%;background:none;cursor:pointer}
+.picture .lbl{display:block;font-weight:700;margin-bottom:6px}.pic{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.pic img,.pic i{width:72px;height:48px;object-fit:contain;border:1px solid var(--l);border-radius:6px;background:repeating-conic-gradient(#0000000d 0 25%,#0000 0 50%) 0/12px 12px}
+.pic .btn.small{padding:6px 14px;min-height:0}
+.form.sign{border-top:1px solid var(--l);padding-top:12px;margin-bottom:12px}
+.chips.kinds{margin:6px 0 12px}
+.certs .acts.col{display:flex;flex-direction:column;align-items:stretch;gap:8px}.certs .acts.col .btn{justify-content:center}
+.printall{display:grid;gap:28px}
+#root .pub .certpage,main>.certpage{margin:0 auto;max-width:1000px}
+main>.certpage.tall{max-width:620px}
+@media print{.printall{display:block}.certpage,.certpage.tall{width:100vw;max-width:none!important;aspect-ratio:auto;height:100vh;box-shadow:none;break-after:page;page-break-after:always;print-color-adjust:exact;-webkit-print-color-adjust:exact;margin:0}.printall .acts{display:none}}
+@media print{body:has(.printall) *{visibility:hidden}body:has(.printall) .printall,body:has(.printall) .printall *{visibility:visible}body:has(.printall) .printall{position:absolute;left:0;top:0;width:100%}}
