@@ -210,6 +210,8 @@ export function createApp(db: Db, o: Opts) {
   const pub = new Hono<Env>()
   const calm = (c: Context, k: string, n: number) => { if (hurried(`${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
   const slow = async (c: Context, k: string, n: number) => { if (await limited(db, `${k}:${ip(c)}`, n)) fail(429, 'Too many tries. Wait a minute.') }
+  /** A page opened with a private code. A whole hall on one Wi-Fi looks like one visitor, so right codes have plenty of room and only wrong ones are counted strictly. */
+  const opens = async <T,>(c: Context, k: string, get: () => Promise<T>) => { calm(c, k, 4000); try { return await get() } catch (e: any) { if (e?.status == 404) await slow(c, k + '?', 120); throw e } }
   const human = async (c: Context) => {
     if (!o.turnstile) return
     const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ secret: o.turnstile.secret, response: c.req.header('x-turnstile') ?? '', remoteip: o.ip(c) }) }).then(r => r.json() as Promise<{ success: boolean }>).catch(() => fail(409, 'We couldn’t check that you’re a person. Try again.'))
@@ -294,16 +296,16 @@ export function createApp(db: Db, o: Opts) {
   const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.ends_at,e.place,e.days,e.status event_status,
     exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked and not(x.kind='winner' and exists(select 1 from projects p join events e on e.id=p.event_id where p.entry_id=a.entry_id and p.award_pos is not null and (select count(*) from projects w where w.event_id=p.event_id and w.award_pos>=p.award_pos)>e.revealed)) order by x.kind='participant' desc limit 1) certificate
     from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
-  pub.get('/ticket/:k', async c => { await slow(c, 'tk', 300); const { id, entry_id, event_id, ...t } = await ticket(db, c.req.param('k')); return c.json(t) })
+  pub.get('/ticket/:k', async c => { const { id, entry_id, event_id, ...t } = await opens(c, 'tk', () => ticket(db, c.req.param('k'))); return c.json(t) })
   // the event as a calendar file, one entry a day, with the ticket link inside
   pub.get('/ticket/:k/calendar.ics', async c => {
-    await slow(c, 'tk', 300); const t = await ticket(db, c.req.param('k'))
+    const t = await opens(c, 'tk', () => ticket(db, c.req.param('k')))
     if (!t.starts_at || !t.active || t.status != 'confirmed' || t.event_status == 'cancelled') fail(409, 'There’s nothing to add to a calendar.')
     return c.body(calendar(t, `${o.site}/t/${t.code}`), 200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="hwi-event.ics"', 'Cache-Control': 'no-store' })
   })
   pub.post('/ticket/:k/cancel', async c => {
     await db.tx(async q => {
-      const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for update', [t.event_id])
+      const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for no key update', [t.event_id]) // one seat change at a time, without holding up the scanners
       if (t.checked_in_at || !['approved', 'open'].includes(t.event_status)) fail(409, 'It’s too late to give this seat back. Tell someone at the desk.')
       if (!(await q.one('update attendees set active=false where id=$1 and active and checked_in_at is null returning id', [t.id]))) return
       await q.all(`update entries set size=greatest(1,size-1), status=case when exists(select 1 from attendees where entry_id=$1 and active) then status else 'cancelled' end where id=$1`, [t.entry_id])
@@ -318,8 +320,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ok: true })
   })
   pub.get('/verify/:k', async c => {
-    await slow(c, 'vf', 120)
-    const { cert, ...x } = (await db.one('select x.code,x.name,x.kind,x.note,x.issued_at,x.revoked,e.title,e.starts_at,e.ends_at,e.days,e.place,e.cert from certificates x join events e on e.id=x.event_id where x.code=$1', [c.req.param('k').toUpperCase().replace(/[\s-]/g, '')])) ?? fail(404, 'No certificate has this code. Check each letter and number against the paper.')
+    const { cert, ...x } = await opens(c, 'vf', async () => (await db.one('select x.code,x.name,x.kind,x.note,x.issued_at,x.revoked,e.title,e.starts_at,e.ends_at,e.days,e.place,e.cert from certificates x join events e on e.id=x.event_id where x.code=$1', [c.req.param('k').toUpperCase().replace(/[\s-]/g, '')])) ?? fail(404, 'No certificate has this code. Check each letter and number against the paper.'))
     return c.json({ ...x, site: o.site, design: designFor(await setting('certificate'), cert) })
   })
   pub.get('/image/:v', async c => { const p = need(await db.one('select data,type from images where v=$1', [c.req.param('v')]), 'That picture'); return c.body(Uint8Array.from(atob(p.data), x => x.charCodeAt(0)), 200, { 'Content-Type': p.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable' }) })
@@ -339,7 +340,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ok: true })
   })
 
-  publicDay(pub, db, o, { slow, calm, human })
+  publicDay(pub, db, o, { slow, calm, human, opens })
   pub.all('*', () => fail(404, 'Not found.'))
   api.route('/public', pub)
 
@@ -606,7 +607,7 @@ export function createApp(db: Db, o: Opts) {
   api.delete('/events/:id', async c => {
     const u = c.var.u; must(u, 'delete'); const e = await boss(c)
     await db.tx(async q => {
-      await q.one('select 1 from events where id=$1 for update', [e.id])
+      await q.one('select 1 from events where id=$1 for no key update', [e.id])
       // posts that already went out stay as a record; the rest were only for this event
       await q.all(`delete from comments where kind='content' and ref in(select id from content where event_id=$1 and stage<>'posted')`, [e.id]); await q.all(`delete from content where event_id=$1 and stage<>'posted'`, [e.id])
       for (const t of ['tasks', 'money']) await q.all(`update ${t} set event_id=null where event_id=$1`, [e.id])
@@ -622,7 +623,7 @@ export function createApp(db: Db, o: Opts) {
   api.get('/events/:id/entries', async c => c.json(await entries((await boss(c)).id)))
   api.post('/events/:id/entries/:entry/cancel', async c => {
     const e = await boss(c); await db.tx(async q => {
-      await q.one('select 1 from events where id=$1 for update', [e.id])
+      await q.one('select 1 from events where id=$1 for no key update', [e.id])
       if (await q.one('select 1 from attendees where entry_id=$1 and checked_in_at is not null', [num(c, 'entry')])) fail(409, 'Someone here has already checked in.')
       need(await q.one(`update entries set status='cancelled' where id=$1 and event_id=$2 returning id`, [num(c, 'entry'), e.id])); await q.all('update attendees set active=false where entry_id=$1', [num(c, 'entry')]); await promote(q, e.id, o.site); await log(q, c.var.u, `Cancelled a registration for “${e.title}”`, 'event', e.id)
     }); return c.json({ ok: true })
@@ -631,7 +632,7 @@ export function createApp(db: Db, o: Opts) {
   api.post('/events/:id/entries/:entry/seat', async c => {
     must(c.var.u, 'override'); const e = await boss(c), id = num(c, 'entry')
     await db.tx(async q => {
-      await q.one('select 1 from events where id=$1 for update', [e.id])
+      await q.one('select 1 from events where id=$1 for no key update', [e.id])
       const n = need(await q.one('select * from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration'); if (n.status == 'confirmed') fail(409, 'They already have a seat.')
       if (n.status == 'cancelled') await q.all('update attendees set active=true where entry_id=$1', [id])
       await q.all(`update entries set status='confirmed',size=(select count(*) from attendees where entry_id=$1 and active) where id=$1`, [id])
@@ -643,7 +644,7 @@ export function createApp(db: Db, o: Opts) {
   api.delete('/events/:id/entries/:entry', async c => {
     must(c.var.u, 'delete'); const e = await boss(c), id = num(c, 'entry')
     await db.tx(async q => {
-      await q.one('select 1 from events where id=$1 for update', [e.id]); need(await q.one('select 1 from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration')
+      await q.one('select 1 from events where id=$1 for no key update', [e.id]); need(await q.one('select 1 from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration')
       for (const t of ['feedback', 'certificates']) await q.all(`delete from ${t} where attendee_id in(select id from attendees where entry_id=$1)`, [id])
       await q.all('delete from attendees where entry_id=$1', [id]); await q.all('delete from entries where id=$1', [id])
       await promote(q, e.id, o.site); await log(q, c.var.u, `Deleted a registration for “${e.title}”`, 'event', e.id)
@@ -670,8 +671,9 @@ export function createApp(db: Db, o: Opts) {
   api.post('/events/:id/checkin', async c => {
     const e = await door(c), b = await body(c, z.strictObject({ code: R(200), day: z.number().int().min(0).nullable().optional() })), k = b.code.split('/').pop()!.toUpperCase(), day = dayOf(e, b.day)
     if (!['open', 'live'].includes(e.status)) fail(409, 'Check-in works once the event is open or live.')
-    // one visit per person per day is the primary key, so two scanners can't both let the same ticket in
-    const hit = await db.one(`with a as (select a.id,a.name,n.team_name from attendees a join entries n on n.id=a.entry_id where n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active),
+    // one visit per person per day is the primary key, so two scanners can't both let the same ticket in.
+    // the ticket is held while it's read, so one being cancelled at this moment is either in or out, never both
+    const hit = await db.one(`with a as (select a.id,a.name,n.team_name from attendees a join entries n on n.id=a.entry_id where n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active for update of a),
       v as (insert into visits(attendee_id,event_id,day,by) select id,$2,$4,$3 from a on conflict do nothing returning attendee_id)
       update attendees x set checked_in_at=coalesce(x.checked_in_at,now()),checked_in_by=coalesce(x.checked_in_by,$3) from v join a on a.id=v.attendee_id where x.id=v.attendee_id returning a.name,a.team_name,x.email`, [k, e.id, c.var.u.id, day])
     // nth: how many events they've been to, counting this one, so the desk can say hello properly

@@ -456,3 +456,16 @@ test('safety: guessing from elsewhere can’t lock someone out, and IPv6 blocks 
   at = 'elsewhere'; assert.equal(await run(PW), 429, 'a new place waits'); at = 'home'; assert.equal(await run(PW), 200, 'home still works')
   assert.equal(network('2401:4900:1c2a:77::1'), network('2401:4900:1c2a:77:aaaa:bbbb:cccc:dddd')); assert.notEqual(network('2401:4900:1c2a:78::1'), network('2401:4900:1c2a:77::1')); assert.equal(network('2401::1'), '2401:0:0:0'); assert.equal(network('10.0.0.7'), '10.0.0.7')
 })
+
+// ---------- a full hall
+test('a hall of 500 on one Wi-Fi can all open their tickets, and guessing codes from there is still stopped', async () => {
+  const e = await openEvent(5), k = (await call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [{ name: 'Hall', email: 'hall@example.com' }], answers: {}, idem: randomUUID() })).d.tickets[0].code
+  const a = createApp(REAL ? perRequest : db, { site: 'http://test', setupKey: '', ip: () => 'hall-wifi' }), get = (p: string) => { const f = async () => (await a.request('/api/public' + p)).status; return REAL ? withDb(REAL, f, () => {}) : f() }
+  for (let i = 0; i < 500; i++) for (const p of ['', '/day']) assert.equal(await get('/ticket/' + k + p), 200, `person ${i + 1}`)
+  let s = 0; for (let i = 0; i < 121; i++) s = await get('/ticket/WRONG' + i); assert.equal(s, 429); assert.equal(await get('/ticket/' + k), 200, 'and the rest of the hall carries on')
+})
+test('a cancelled ticket is never let in, and one that’s in can’t be given back', async () => {
+  const e = await openEvent(5), reg = async (n: string) => (await call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [{ name: n, email: n + '@example.com' }], answers: {}, idem: randomUUID() })).d.tickets[0].code
+  for (let i = 0; i < 6; i++) { const k = await reg('race' + i), scan = () => call('pres', 'POST', `/events/${e.id}/checkin`, { code: k }), back = () => call(null, 'POST', `/public/ticket/${k}/cancel`, {}), [x, y] = await Promise.all(i % 2 ? [scan(), back()] : [back(), scan()].reverse() as any) as any
+    const t = await db.one('select active,checked_in_at is not null came,(select count(*)::int from visits v where v.attendee_id=a.id) visits from attendees a where code=$1', [k]); assert.equal(t!.came, !!x.d.ok); assert.equal(t!.came && !t!.active, false); assert.equal(t!.visits, t!.came ? 1 : 0); assert.ok(x.d.ok || y.s == 200) }
+})
