@@ -69,6 +69,19 @@ export function Panel({ title, close, children, wide }: { title: string; close: 
   useEffect(() => { const d = r.current!; if (!d.open) d.showModal(); return () => d.close() }, [])
   return <dialog ref={r} className={'panel' + (wide ? ' wide' : '')} aria-labelledby={id} onCancel={e => { e.preventDefault(); close() }} onMouseDown={e => { if (e.target == r.current) close() }}><div className="pin"><header><h2 id={id}>{title}</h2><button type="button" className="x" onClick={close} aria-label="Close">×</button></header>{children}</div></dialog>
 }
+/** The steps people need less often, behind one button. It closes on a tap outside, on Escape, and once something inside is done. */
+export function More({ label = 'More', className = 'btn line', name, children }: { label?: ReactNode; className?: string; name?: string; children: ReactNode }) {
+  const r = useRef<HTMLDetailsElement>(null)
+  useEffect(() => { const shut = () => { if (r.current) r.current.open = false }, away = (e: Event) => { if (!r.current?.contains(e.target as Node)) shut() }, esc = (e: KeyboardEvent) => { if (e.key == 'Escape' && r.current?.open) { shut(); r.current.querySelector('summary')!.focus() } }
+    addEventListener('pointerdown', away); addEventListener('keydown', esc); return () => { removeEventListener('pointerdown', away); removeEventListener('keydown', esc) } }, [])
+  return <details ref={r} className="menu"><summary className={className} aria-label={name}>{label}</summary><div onClick={() => setTimeout(() => { if (r.current && !r.current.querySelector('.sure')) r.current.open = false })}>{children}</div></details>
+}
+/** One part of a long screen, folded to a line that says what's in it. Give it open and set to keep only one open at a time. */
+export function Fold({ title, note, open, set, dim, children }: { title: string; note?: ReactNode; open?: boolean; set?: (open: boolean) => void; dim?: boolean; children: ReactNode }) {
+  // a required answer left empty in a folded part has to open it, or the browser can't show what's missing
+  const missing = (e: any) => { const d = e.currentTarget as HTMLDetailsElement; if (d.open || d.parentElement!.querySelector('.fold:has(:invalid)') != d) return; d.open = true; set?.(true) }
+  return <details className={'fold' + (dim ? ' dim' : '')} open={open} onInvalidCapture={missing}><summary onClick={set && (e => { e.preventDefault(); set(!open) })}><b>{title}</b>{note && <span>{note}</span>}</summary><div className="in">{children}</div></details>
+}
 export const Copy = ({ text, children }: { text: string; children: ReactNode }) => <button type="button" className="btn line" onClick={() => navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('Couldn’t copy. Select the text instead.', true))}>{children}</button>
 
 // ---------- forms

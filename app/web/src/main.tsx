@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { useEffect, useRef, useState } from 'react'
 import './style.css'
-import { A, act, api, ClubCtx, Form, Logo, Panel, Ring, Toasts, go, refresh, toast, useApi, useClub, usePath, lock, type Club, type Row } from './ui'
+import { A, act, api, ClubCtx, Form, Logo, More, Panel, Ring, Toasts, go, refresh, toast, useApi, useClub, usePath, lock, type Club, type Row } from './ui'
 import { Today } from './today'
 import { Work } from './work'
 import { Events } from './events'
@@ -11,7 +11,7 @@ import { ClubPages } from './club'
 import { Public } from './public'
 import { seenToday, sawToday, Welcome } from './welcome'
 
-const NAV: [string, string][] = [['', 'Today'], ['work', 'Work'], ['events', 'Events'], ['people', 'People'], ['money', 'Money'], ['club', 'Club']]
+const NAV: [string, string, string][] = [['', 'Today', 'M4 11l8-7 8 7v9h-5v-6H9v6H4z'], ['work', 'Work', 'M4 7l2 2 3-4M4 17l2 2 3-4M13 7h7M13 17h7'], ['events', 'Events', 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5'], ['people', 'People', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6M18 14.500c2.300.8 3.500 2.700 3.500 5.500'], ['money', 'Money', 'M6 4h12M6 9h12M6 4h4a5 5 0 0 1 0 10H6l8 7'], ['club', 'Club', 'M5 21V4h14l-4 5 4 5H5']]
 
 function Finder({ close }: { close: () => void }) {
   const [q, set] = useState(''), [at, move] = useState(0), [hits, got] = useState<Row[]>([]), c = useClub()
@@ -26,9 +26,9 @@ function Shell({ path }: { path: string[] }) {
   useEffect(() => { const k = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() == 'k') { e.preventDefault(); setFind(true) } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
   const nav = NAV.filter(n => c.can('club.view') || ['', 'events', 'people'].includes(n[0]))
   return <><a className="jump" href="#main">Skip to content</a>
-    <header className="bar"><Logo /><nav aria-label="Main">{nav.map(([h, t]) => <A key={h} href={'/app' + (h && '/' + h)} aria-current={sec == h ? 'page' : undefined}>{h == 'people' && !c.can('club.view') ? 'You' : t}</A>)}</nav>
-      <div className="who">{c.can('club.view') && <button className="quiet" onClick={() => setFind(true)}>Find <kbd>Ctrl K</kbd></button>}<button className="quiet" onClick={async () => { await act('/logout', 'POST'); location.href = '/app' }}>Sign out</button></div></header>
-    {c.demo && <p className="demo">Sample data. You’re looking as <b>{c.me.name}</b>. Sign out to try another role.</p>}
+    <header className="bar"><Logo /><nav aria-label="Main">{nav.map(([h, t, icon]) => <A key={h} href={'/app' + (h && '/' + h)} aria-current={sec == h ? 'page' : undefined}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={icon} /></svg>{h == 'people' && !c.can('club.view') ? 'You' : t}</A>)}</nav>
+      <div className="who">{c.can('club.view') && <button className="quiet" onClick={() => setFind(true)}>Find <kbd>Ctrl K</kbd></button>}<More className="quiet you" name={'You, ' + c.me.name} label={<i>{c.me.name.trim()[0]}</i>}><p><b>{c.me.name}</b><br /><small>{c.me.title || c.roles.find(r => r.id == c.me.role)?.name}</small></p><A href={'/app/people' + (c.can('club.view') ? '?person=' + c.me.id : '')}>My profile</A><button onClick={async () => { await act('/logout', 'POST'); location.href = '/app' }}>Sign out</button></More></div></header>
+    {c.demo && <p className="demo">Sample data. You’re looking as <b>{c.me.name}</b>.<span> Sign out to try another role.</span></p>}
     <main id="main" ref={main} tabIndex={-1}>{sec == '' ? <Today /> : sec == 'work' ? <Work sub={path[2]} /> : sec == 'events' ? <Events id={Number(path[2])} tab={path[3]} /> : sec == 'people' ? <People sub={path[2]} /> : sec == 'money' ? <Money sub={path[2]} /> : sec == 'club' ? <ClubPages sub={path[2]} /> : <p className="empty">There’s nothing at this address. <A href="/app">Go to Today</A></p>}</main>
     {find && <Finder close={() => setFind(false)} />}</>
 }
