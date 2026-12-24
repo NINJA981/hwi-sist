@@ -16,7 +16,7 @@ fetch('/api/public/now').then(r=>r.ok?r.json():Promise.reject()).then(({recruiti
  if(!e)return;
  const url='/e/'+e.slug,t=new Date(now),live=e.status=='live',soon=e.opens_at&&t<new Date(e.opens_at),over=e.closes_at&&t>new Date(e.closes_at),full=e.seats_left<1;
  const go=live?'See what’s on':soon||over?'See the details':full?'Join the waiting list':'Save your seat';
- const n=$('#now'),h=$('#nh');n.classList.add('real');n.classList.toggle('live',live);h.textContent=e.title;h.style.setProperty('--s',Math.max(.5,Math.min(1,Math.sqrt(26/e.title.length))));
+ const n=$('#now'),h=$('#nh');n.classList.add('real');n.classList.toggle('live',live);h.textContent=e.title;h.style.setProperty('--s',Math.max(.5,Math.min(1,Math.sqrt(22/e.title.length),8.5/Math.max(...e.title.split(/\s+/).map(w=>w.length)))));
  const say=live?'Happening right now.':soon?`Registration opens ${at(e.opens_at)}.`:over?'Registration has closed.':full?'Every seat is taken for now.':e.seats_left==1?'1 seat left.':`${e.seats_left} seats left.`;
  $('#np').replaceChildren(live?e.place:at(e.starts_at),document.createElement('br'),say);btn($('#na'),url,go);$('#na').className='btn';
  line($('#qe'),e.title+', '+at(e.starts_at)+'. ',url,go,'.');

@@ -140,7 +140,7 @@ export async function shell(q: Q, html: string, path: string, site: string) {
   // the public pages are yellow from the first moment, not white until the code arrives
   if (/^\/(e|apply|t|verify|projects|judge|find|my)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
   // only the crew app can be installed; the public pages stay an ordinary website
-  if (/^\/app(\/|$)/.test(path)) return html.replace('initial-scale=1"', 'initial-scale=1,viewport-fit=cover"').replace('<title>', '<link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content="#ffffff"><meta name="apple-mobile-web-app-title" content="HWI SIST"><title>')
+  if (/^\/app(\/|$)/.test(path)) return html.replace('initial-scale=1"', 'initial-scale=1,viewport-fit=cover"').replace('<title>', '<link rel="manifest" href="/app.webmanifest"><meta name="theme-color" content="#fac800"><meta name="apple-mobile-web-app-title" content="HWI SIST"><title>')
   const v = /^\/verify\/([A-Za-z0-9]+)\/?$/.exec(path)
   if (v) {
     const x = await q.one('select x.name,e.title from certificates x join events e on e.id=x.event_id where x.code=$1 and not x.revoked', [v[1].toUpperCase()]).catch(() => null); if (!x) return html

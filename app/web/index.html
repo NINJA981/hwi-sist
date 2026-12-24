@@ -2,4 +2,22 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>HWI SIST</title>
 <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 256x256"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="preload" href="/vendor/anybody.woff2" as="font" type="font/woff2" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
-</head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script><noscript><p style="font:600 20px/1.5 sans-serif;padding:10vh 6vw">This part of the site needs JavaScript. Turn it on and reload. <a href="/home">Go to the home page</a></p></noscript></body></html>
+<style>
+@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}
+/* The opening screen of the installed app: the logo builds itself, the missing I drops in, and the app opens through it. Only the installed app shows it. */
+#splash{display:none}
+@media(display-mode:standalone){#splash{--w:min(46vw,210px);--l:calc(50% + var(--w)*.3958);--r:calc(50% + var(--w)*.5);--t:calc(50% - var(--w)*.375);--b:calc(50% + var(--w)*.375);position:fixed;inset:0;z-index:99;display:grid;place-items:center;background:#fac800;color:#09090b}}
+#splash svg{width:var(--w);height:auto;overflow:visible}#splash rect{transform-box:fill-box;transform-origin:50% 100%}
+#splash .up{animation:splash-up .42s cubic-bezier(.16,1,.3,1) both;animation-delay:calc(var(--n)*55ms)}#splash .across{transform-origin:0 50%;animation:splash-across .22s .3s ease-out both}
+#splash .slot{fill:none;stroke:currentColor;stroke-width:1.6;stroke-dasharray:4 3;animation:splash-slot .5s .2s both}
+#splash .i{animation:splash-drop .44s .4s cubic-bezier(.5,0,.9,.6) both,splash-land .24s .84s ease-out}#splash .hop{transform-box:fill-box;transform-origin:50% 100%;animation:splash-hop 1.5s 2s infinite}
+#splash p{position:absolute;inset:auto 24px calc(12vh + env(safe-area-inset-bottom));margin:0;text-align:center;font:600 16px/1.5 "Hanken Grotesk",Arial,sans-serif;opacity:0;animation:splash-late .3s 5s forwards}#splash a{color:inherit;display:inline-block;padding:10px}
+#splash.go{animation:splash-open .46s cubic-bezier(.7,0,.2,1) forwards}#splash.go .rest{opacity:0;transition:opacity .16s}#splash.go .i,#splash.go .slot{visibility:hidden}
+@keyframes splash-up{from{transform:scaleY(0)}}@keyframes splash-across{from{transform:scaleX(0)}}@keyframes splash-slot{0%{opacity:0}40%,99%{opacity:1}to{opacity:1}}
+@keyframes splash-drop{from{transform:translateY(-480%)}to{transform:none}}@keyframes splash-land{35%{transform:scale(1.22,.86)}70%{transform:scale(.95,1.04)}}
+@keyframes splash-hop{0%,55%,100%{transform:none}10%{transform:scale(1.12,.9)}30%{transform:translateY(-26%) scale(.96,1.04);animation-timing-function:ease-in}48%{transform:scale(1.14,.88)}}
+@keyframes splash-late{to{opacity:1}}
+@keyframes splash-open{from{clip-path:polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,var(--l) var(--t),var(--l) var(--b),var(--r) var(--b),var(--r) var(--t),var(--l) var(--t))}to{clip-path:polygon(evenodd,0 0,100% 0,100% 100%,0 100%,0 0,-1% -1%,-1% 101%,101% 101%,101% -1%,-1% -1%)}}
+@media(prefers-reduced-motion:reduce){#splash :is(rect,.hop){animation:none}#splash .slot{display:none}#splash.go{animation:none;opacity:0;transition:opacity .2s}#splash.go .i{visibility:visible}}
+</style>
+</head><body><div id="splash" role="status" aria-label="Opening HWI SIST"><svg viewBox="0 0 96 72" fill="currentColor" aria-hidden="true"><g class="rest"><rect class="up" style="--n:0" width="10" height="72"/><rect class="up" style="--n:1" x="16" width="10" height="72"/><rect class="across" x="5" y="31" width="16" height="10"/><rect class="up" style="--n:2" x="35" width="10" height="72"/><rect class="up" style="--n:3" x="51" y="24" width="10" height="48"/><rect class="up" style="--n:4" x="67" width="10" height="72"/><rect class="across" x="40" y="62" width="32" height="10"/></g><rect class="slot" x="86.8" y=".8" width="8.4" height="70.4"/><g class="hop"><rect class="i" x="86" width="10" height="72"/></g></svg><p>Still opening. Your connection is slow.<br><a href="/app">Try again</a></p></div><div id="root"></div><script type="module" src="/src/main.tsx"></script><noscript><p style="font:600 20px/1.5 sans-serif;padding:10vh 6vw">This part of the site needs JavaScript. Turn it on and reload. <a href="/home">Go to the home page</a></p></noscript></body></html>
