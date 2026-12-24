@@ -1,0 +1,44 @@
+{
+  "id": "/app",
+  "name": "HWI SIST crew",
+  "short_name": "HWI SIST",
+  "description": "Tasks, events and check-in for the HWI SIST crew.",
+  "lang": "en",
+  "start_url": "/app",
+  "scope": "/app",
+  "display": "standalone",
+  "background_color": "#fac800",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/icons/app-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/app-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/app-mask-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Events",
+      "url": "/app/events"
+    },
+    {
+      "name": "Tasks",
+      "url": "/app/work"
+    },
+    {
+      "name": "Calendar",
+      "url": "/app/work/calendar"
+    }
+  ]
+}

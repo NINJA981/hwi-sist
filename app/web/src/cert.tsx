@@ -168,10 +168,10 @@ export function CertSection({ e, list, every, setEvery }: { e: Row; list: Row[];
     <div className="acts col">
       <button className="btn line" onClick={() => setDesign(true)}>Design for this event</button>
       {e.days.length > 1 && <label className="check"><input type="checkbox" checked={every} onChange={x => setEvery(x.target.checked)} /><span>Only people who came every day</span></label>}
-      <Busy disabled={e.status != 'done'} run={async () => issued(await act(`/events/${e.id}/certificates`, 'POST', { every }), 'participant certificates')}>Issue to everyone who came</Busy>
-      <Busy disabled={!open} run={async () => issued(await act(`/events/${e.id}/certificates/crew`, 'POST'), 'crew certificates')}>Issue to the crew</Busy>
-      <button className="btn line" disabled={!open} onClick={() => setOne(true)}>Add one by hand</button>
-      <button className="btn line" disabled={!open} onClick={() => setMany(true)}>Paste a list</button>
+      {e.status == 'done' && <Busy run={async () => issued(await act(`/events/${e.id}/certificates`, 'POST', { every }), 'participant certificates')}>Issue to everyone who came</Busy>}
+      {open && <><Busy run={async () => issued(await act(`/events/${e.id}/certificates/crew`, 'POST'), 'crew certificates')}>Issue to the crew</Busy>
+      <button className="btn line" onClick={() => setOne(true)}>Add one by hand</button>
+      <button className="btn line" onClick={() => setMany(true)}>Paste a list</button></>}
       {e.status != 'done' && <p className="hint">Participant certificates go out once the event is finished. Winners, crew and guests can get theirs from the start.</p>}
       {list.length > 0 && <a className="btn line" href={`/app/events/${e.id}/certificates`} target="_blank">Print them all</a>}
       {unsent > 0 && <Busy run={async () => { const x: any = await act(`/events/${e.id}/certificates/mail`, 'POST'); if (x) toast(`${x.mailed} put in the outbox.`) }}>{`Email ${unsent} of them`}</Busy>}
