@@ -44,8 +44,9 @@ function Door({ invite }: { invite?: string }) {
 }
 function App() {
   const u = usePath(), path = u.pathname.split('/').filter(Boolean), [club, set] = useState<Club | null>(null), [ready, setReady] = useState(false), inApp = path[0] == 'app', [greeted, setGreeted] = useState(false)
-  // Only at /app itself: a link to a task or the check-in desk always opens straight away.
-  const hello = !!club && !greeted && path.length == 1 && !u.search && (!club.me.welcomed || !seenToday(club.me.id))
+  // The first-time welcome comes on whatever page someone lands, then leaves them there; only the check-in desk is never held up.
+  // The daily hello is only at /app itself, so a link to a task or an event always opens straight away.
+  const hello = !!club && !greeted && (!club.me.welcomed ? path[path.length - 1] != 'checkin' : path.length == 1 && !u.search && !seenToday(club.me.id))
   useEffect(() => { if (club?.me.welcomed && path.length > 1) sawToday(club.me.id) }, [club, path.length])
   const load = () => api('/me').then(set, () => set(null)).finally(() => setReady(true))
   useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
