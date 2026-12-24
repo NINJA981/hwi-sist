@@ -139,3 +139,8 @@ create unique index if not exists seeker_once on seekers(event_id,lower(email));
 -- private links to someone's own HWI page, sent to their email. Only a fingerprint of the link is kept.
 create table if not exists passes(token text primary key, email text not null, created_at timestamptz not null default now(), expires_at timestamptz not null);
 create index if not exists att_email on attendees(lower(email));
+
+-- the crew's vote on an event idea. Anonymous for real: voted says who has had their turn, polls only has totals, and nothing joins the two or records an order.
+-- voted is emptied when voting ends.
+create table if not exists polls(event_id int primary key references events(id) on delete cascade, yes int not null default 0, no int not null default 0, closed boolean not null default false);
+create table if not exists voted(event_id int not null references events(id) on delete cascade, user_id int not null references users(id) on delete cascade, primary key(event_id,user_id));
