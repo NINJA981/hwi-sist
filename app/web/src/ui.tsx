@@ -15,9 +15,11 @@ export const go = (to: string, replace = false) => {
   const v = moving = document.startViewTransition(async () => { flushSync(turn); await drawn(300) }), end = () => { if (moving == v) moving = null }; v.ready.catch(() => {}); v.finished.then(end, end)
 }
 /** While one page slides into the next, the browser gives taps to the page as a whole. This finishes the slide and passes the tap to what's under the finger. */
-let moving: ViewTransition | null = null
+let moving: ViewTransition | null = null, pressed: ViewTransition | null = null
+// a finger can go down while the page is sliding and come up after it stopped
+addEventListener('pointerdown', () => { pressed = moving }, true)
 addEventListener('click', e => {
-  const v = moving; if (!v || e.target != document.documentElement) return
+  const v = moving ?? pressed; pressed = null; if (!v || e.target != document.documentElement) return
   const on = () => { const x = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('a,button,summary,label,input,select,textarea'); x?.focus({ preventScroll: true }); x?.click() }
   v.finished.then(on, on); v.skipTransition()
 }, true)
