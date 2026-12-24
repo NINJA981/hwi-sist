@@ -108,3 +108,5 @@ html:has(.pub:not(.preview) .tone-black){--sb:#09090b;--st:#fff}html:has(.pub:no
 .blockedit{margin-top:18px;background:var(--f);border-radius:14px;padding:18px!important;border:0!important}.blockedit legend{font-size:18px}.items{display:grid;gap:12px;margin:8px 0 12px}.items li{background:#fff;border-radius:10px;padding:12px 14px}.items .row b{margin-right:4px}
 .tones .chips i{display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #8a8a95;margin-right:8px;vertical-align:-2px}.chips.days{margin-bottom:20px}
 @media(max-width:900px){.studio{grid-template-columns:1fr}.look{position:static}.preview{max-height:none}.sched li{grid-template-columns:1fr;gap:2px}}
+.one select{flex:1;min-height:46px;padding:10px 13px;border:1.5px solid #8a8a95;border-radius:9px;background:#fff;margin:0}.one select:focus{outline:3px solid var(--y);border-color:var(--k)}.one .btn{flex:none}
+.picks li{border-bottom:1px solid var(--l);padding:4px 0}.picks small{display:block}

@@ -231,6 +231,10 @@ test('a new event comes with the club checklist, and its due dates follow the ev
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { starts_at: later })).s, 200)
   assert.equal((await mine()).find((x: any) => x.title == 'Book the venue').due, new Date(+new Date(later) - 21 * 864e5).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }))
   assert.equal((await call('pres', 'POST', `/events/${e.id}/checklist`)).d.added, 0, 'adding it again adds nothing twice')
+  const bare = (await call('pres', 'POST', '/events', { title: 'No checklist', checklist: false })).d; assert.equal(bare.tasks, 0, 'an event can start without it')
+  const l = (await call('pres', 'GET', `/events/${bare.id}/checklist`)).d; assert.ok(l.length >= 10 && l.every((i: any) => !i.have))
+  assert.equal((await call('pres', 'POST', `/events/${bare.id}/checklist`, { titles: ['Book the venue', 'Announce it'] })).d.added, 2, 'only what was picked')
+  assert.deepEqual((await call('pres', 'GET', `/events/${bare.id}/checklist`)).d.filter((i: any) => i.have).map((i: any) => i.title).sort(), ['Announce it', 'Book the venue'])
   // approved, then the date falls through: it can still be changed, or cleared until it's confirmed
   for (const to of ['proposed', 'approved']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { title: 'Checklist event, renamed', place: 'Hall 2' })).s, 200)

@@ -399,8 +399,8 @@ export function createApp(db: Db, o: Opts) {
     b.days = d; b.starts_at = d[0].starts_at; b.ends_at = d.map(x => x.ends_at).reduce((m, x) => +new Date(x) > +new Date(m) ? x : m)
   }
   /** Adds the club's checklist as tasks, skipping any the event already has. Each is due a set number of days before (or after) the event. */
-  const checklist = async (q: Q, e: Row, u: User) => {
-    const list: Row[] = (await setting0(q, 'checklist')) ?? [], have = new Set((await q.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
+  const checklist = async (q: Q, e: Row, u: User, only?: string[]) => {
+    const pick = only && new Set(only.map(t => t.toLowerCase())), list: Row[] = ((await setting0(q, 'checklist')) ?? []).filter((i: Row) => !pick || pick.has(i.title.toLowerCase())), have = new Set((await q.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
     const teams = new Set((await q.all('select id from teams where active')).map(t => t.id)); let n = 0
     for (const i of list) if (!have.has(i.title.toLowerCase())) {
       await insert(q, 'tasks', { title: i.title, notes: i.notes ?? '', team: teams.has(i.team) ? i.team : e.team, assignee: e.lead_id, due: dueFor(e, i.before), before: i.before, checks: (i.steps ?? []).map((t: string) => ({ t, d: false })), event_id: e.id, created_by: u.id }); n++
@@ -421,11 +421,11 @@ export function createApp(db: Db, o: Opts) {
   const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
   api.get('/events', async c => c.json((await db.all(EVENT + ` where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2) order by e.starts_at desc nulls first,e.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
   api.post('/events', async c => {
-    const u = c.var.u; must(u, 'events.propose'); const b = await body(c, Ev); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
+    const u = c.var.u; must(u, 'events.propose'); const { checklist: start = true, ...b } = await body(c, Ev.extend({ checklist: z.boolean().optional() })); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
     if (b.team) mustTeam(u, b.team)
     return c.json(await db.tx(async q => {
       const e = await insert(q, 'events', { ...b, team: b.team ?? u.team, slug: slugFor(b.title!), lead_id: b.lead_id ?? u.id, created_by: u.id })
-      const n = await checklist(q, e, u); await log(q, u, `Started the event “${e.title}”`, 'event', e.id); return { ...e, tasks: n }
+      const n = start ? await checklist(q, e, u) : 0; await log(q, u, `Started the event “${e.title}”`, 'event', e.id); return { ...e, tasks: n }
     }))
   })
   /** A new draft with the same page, form, seats and crew jobs, but no dates and nobody registered. */
@@ -437,8 +437,14 @@ export function createApp(db: Db, o: Opts) {
       await checklist(q, n, u); await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
     }))
   })
+  /** The club checklist as it would land on this event: which are already here, and when each would be due. */
+  api.get('/events/:id/checklist', async c => {
+    const e = await boss(c), have = new Set((await db.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
+    return c.json(((await setting('checklist')) ?? []).map((i: Row) => ({ title: i.title, team: i.team, notes: i.notes ?? '', before: i.before, due: dueFor(e, i.before), have: have.has(i.title.toLowerCase()) })))
+  })
+  /** Adds the checklist, or only the titles picked. Anything the event already has is skipped. */
   api.post('/events/:id/checklist', async c => {
-    const e = await boss(c), n = await db.tx(async q => { const n = await checklist(q, e, c.var.u); if (n) await log(q, c.var.u, `Added the checklist to “${e.title}”`, 'event', e.id); return n }); return c.json({ added: n })
+    const e = await boss(c), b = z.strictObject({ titles: z.array(R(200)).max(60).optional() }).safeParse(await c.req.json().catch(() => ({}))).data ?? fail(400, 'Pick from the checklist.'), n = await db.tx(async q => { const n = await checklist(q, e, c.var.u, b.titles); if (n) await log(q, c.var.u, `Added the checklist to “${e.title}”`, 'event', e.id); return n }); return c.json({ added: n })
   })
   /** Writes to the people registered. Ticket holders get their ticket link at the bottom. */
   api.post('/events/:id/message', async c => {
