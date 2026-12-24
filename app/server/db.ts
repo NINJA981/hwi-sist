@@ -31,7 +31,7 @@ export const CAPS: Record<string, string> = {
   delete: 'Delete records for good',
 }
 const all = Object.keys(CAPS)
-const lead = ['club.view', 'post.write', 'tasks.manage', 'meetings.manage', 'events.propose', 'events.manage', 'recruit.view', 'money.request', 'library.write']
+const lead = ['club.view', 'post.write', 'tasks.manage', 'meetings.manage', 'events.propose', 'events.manage', 'recruit.view', 'money.request', 'library.write', 'outbox.send']
 const ROLES: [string, string, number, boolean, string[]][] = [
   // rank 1 is full control: these two roles always hold every permission, and at least one such person must exist
   ['president', 'President', 1, true, all],
@@ -39,7 +39,7 @@ const ROLES: [string, string, number, boolean, string[]][] = [
   ['executive', 'Executive team', 2, true, all.filter(c => c != 'delete')],
   ['lead', 'Department lead', 3, false, lead],
   // One lead role per department. Each only adds what that team needs on top of a department lead.
-  ['lead-content', 'Content lead', 3, false, [...lead, 'outbox.send']],
+  ['lead-content', 'Content lead', 3, false, lead],
   ['lead-design', 'Design lead', 3, false, lead],
   ['lead-tech', 'Technical lead', 3, false, lead],
   ['lead-events', 'Events lead', 3, false, [...lead, 'certificates.issue']],

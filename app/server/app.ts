@@ -1,6 +1,7 @@
 import { BATCH, deliver } from './mail.ts'
 import { contentRoutes, follow, plan } from './content.ts'
 import { crewDay, publicDay } from './day.ts'
+import { counterRoutes, totals } from './counter.ts'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
@@ -340,7 +341,7 @@ export function createApp(db: Db, o: Opts) {
       // ideas they haven't voted on yet
       votes: v ? await db.all(`select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`, [id]) : [],
       applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
-      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body not like '%/app/invite/%'"}`),
+      messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body !~ '/(app/invite|my|find)/'"}`),
       interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
       shifts: await db.all(`select e.id,e.title,e.starts_at,e.place,e.status,c.job from event_crew c join events e on e.id=c.event_id where c.user_id=$1 and e.status in('approved','open','live') order by e.starts_at nulls last`, [id]),
       meetings: v ? await db.all(`select id,title,starts_at,place,team,leads from meetings where starts_at>now()-interval '2 hours' and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($3::int) else ${mineTeam} and (not leads or $2) end) order by starts_at limit 5`, [u.all_teams ? null : u.team, u.rank <= 3, u.id]) : [],
@@ -465,6 +466,7 @@ export function createApp(db: Db, o: Opts) {
     const { title, summary, about, pitch, place, capacity, team_min, team_max, questions, page } = e
     return c.json(await db.tx(async q => {
       const n = await insert(q, 'events', { title: (title + ' (copy)').slice(0, 120), summary, about, pitch, place, capacity, team_min, team_max, questions, page, team, slug: slugFor(title), lead_id: u.id, created_by: u.id })
+      await q.all('insert into items(event_id,name,kind,each,stock,ask) select $2,name,kind,each,stock,ask from items where event_id=$1 order by id', [e.id, n.id])
       await checklist(q, n, u); await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
     }))
   })
@@ -643,7 +645,7 @@ export function createApp(db: Db, o: Opts) {
   api.delete('/events/:id/feedback/:a', async c => { must(c.var.u, 'delete'); const e = await boss(c); need(await db.one('delete from feedback where attendee_id=$1 and event_id=$2 returning rating', [num(c, 'a'), e.id])); await log(db, c.var.u, `Deleted a piece of feedback on “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.get('/events/:id/report', async c => {
     const e = await boss(c), one = (s: string) => db.one(s, [e.id])
-    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, days: e.days,
+    return c.json({ seats: e.seats, arrived: e.arrived, waiting: e.waiting, learned: e.learned, days: e.days, items: await totals(db, e.id),
       by_day: await db.all('select day,count(*)::int n from visits where event_id=$1 group by day order by day', [e.id]),
       every: e.days.length > 1 ? (await one(`select count(*)::int n from attendees a where a.event_id=$1 and a.active and (select count(*) from visits v where v.attendee_id=a.id)>=jsonb_array_length((select days from events where id=$1))`))!.n : null, tasks: await one(`select count(*)::int total,count(*) filter(where status='done')::int done from tasks where event_id=$1`), money: await one(`select coalesce(sum(amount) filter(where kind='budget' and status in('approved','paid')),0)::bigint::text budget,coalesce(sum(amount) filter(where kind='expense' and status in('approved','paid')),0)::bigint::text spent from money where event_id=$1`),
       desk: await one(`select count(*)::int total,count(*) filter(where kind='incident')::int incidents,count(*) filter(where status='open')::int open from desk where event_id=$1`), rating: await one('select count(*)::int n,round(avg(rating),1)::float avg from feedback where event_id=$1'), said: await db.all('select attendee_id id,rating,good,better from feedback where event_id=$1 order by created_at desc limit 100', [e.id]), certificates: await db.all(`select code,name,kind,note,email,issued_at,mailed_at,revoked from certificates where event_id=$1 order by kind<>'winner',kind,name`, [e.id]) })
@@ -831,8 +833,9 @@ export function createApp(db: Db, o: Opts) {
 
   // ---------- club
   // A welcome message holds a link that sets a password. Only people who can invite crew may read it, change it or send it.
-  const secret = (m: Row) => m.body.includes('/app/invite/')
-  const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has a private sign-in link. Ask someone who can invite crew to send it.'); return l }
+  /** Links that open something as that person: an invite, their My HWI page, their team-finder card. */
+  const secret = (m: Row) => /\/(app\/invite|my|find)\//.test(m.body)
+  const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has someone’s private link. Ask someone who can invite crew to send it.'); return l }
   api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); const all = can(c.var.u, 'people.manage'); return c.json((await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)).map(m => !all && secret(m) ? { ...m, body: '', locked: true } : m)) })
   const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000) })
   api.post('/outbox', async c => { must(c.var.u, 'outbox.send'); const m = await mail(db, { ...await body(c, Letter), kind: 'message' }); await log(db, c.var.u, `Wrote a message: “${m.subject}”`, 'outbox', m.id); return c.json({ id: m.id }) })
@@ -882,6 +885,7 @@ export function createApp(db: Db, o: Opts) {
   })
   contentRoutes(api, db, o.site)
   crewDay(api, db, o, door, boss)
+  counterRoutes(api, db, door, boss)
   api.all('*', () => fail(404, 'Not found.'))
   app.route('/api', api)
   return app

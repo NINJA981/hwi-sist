@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createApp, shell } from './app.ts'
 import { type Db } from './db.ts'
 import { remind } from './mail.ts'
@@ -138,7 +139,7 @@ test('recruiting: closed by default, private to the right team, ends in an invit
   await join('words', 'lead-content', 'content'); const hid = (await call('words', 'GET', '/outbox')).d.find((x: any) => x.id == m.id); assert.equal(hid.body, ''); assert.equal(hid.locked, true, 'a welcome link is not shown to someone who only sends messages')
   assert.ok((await call('words', 'GET', '/outbox')).d.some((x: any) => x.body && !x.locked), 'ordinary messages still show')
   for (const [how, path, b] of [['PATCH', '/outbox/' + m.id, { email: 'thief@example.com' }], ['DELETE', '/outbox/' + m.id, undefined], ['POST', '/outbox/sent', { ids: [m.id], sent: true }]] as const) assert.equal((await call('words', how, path, b)).s, 403)
-  assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 200); assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 404); assert.equal((await call('design', 'GET', '/outbox')).s, 403)
+  assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 200); assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 404); for (const w of ['design', 'tech']) assert.equal((await call(w, 'GET', '/outbox')).s, 200, 'every team lead has the Outbox'); for (const w of ['mem', 'vol']) assert.equal((await call(w, 'GET', '/outbox')).s, 403)
 })
 test('leaving the crew ends the session', async () => {
   await join('bye', 'member', 'tech'); assert.equal((await call('pres', 'PATCH', `/people/${ids.bye}`, { active: false })).s, 200); assert.equal((await call('bye', 'GET', '/me')).s, 401)
@@ -373,4 +374,18 @@ test('certificates: things placed by hand are kept, and checking one gives the p
   assert.equal((await put({ landscape: { at: { name: { x: 400, y: 0, w: 10 } }, extra: [] } })).s, 400, 'off the page')
   assert.equal((await put({ landscape: { at: { other: { x: 1, y: 0, w: 10 } }, extra: [] } })).s, 400)
   assert.equal((await put({ landscape: { at: {}, extra: [{ x: 1, y: 1, w: 10, text: '', image: 'javascript:alert(1)' }] } })).s, 400)
+})
+test('outbox: leads can send, but never open someone’s private links', async () => {
+  for (const path of ['/my/abc', '/find/abc', '/app/invite/abc']) {
+    const m = await db.one(`insert into outbox(name,email,subject,body,kind) values('A','a@example.com','s',$1,'event') returning id`, ['Open this: http://test' + path]), see = async (w: string) => (await call(w, 'GET', '/outbox')).d.find((x: any) => x.id == m!.id)
+    assert.equal((await see('tech')).locked, true, path); assert.equal((await see('tech')).body, ''); assert.match((await see('pres')).body, /abc/)
+    assert.equal((await call('tech', 'PATCH', '/outbox/' + m!.id, { email: 'thief@example.com' })).s, 403); assert.equal((await call('tech', 'POST', '/outbox/sent', { ids: [m!.id], sent: true })).s, 403)
+  }
+  const own = (await call('tech', 'POST', '/outbox', { name: 'B', email: 'b@example.com', subject: 'Hello', body: 'Your ticket: http://test/t/ABC' })).d.id; assert.match((await call('tech', 'GET', '/outbox')).d.find((x: any) => x.id == own).body, /ticket/)
+})
+test('outbox: clubs that already exist give it to their leads once, and unticking it later sticks', async () => {
+  const sql = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8').split('-- every team lead can use the Outbox.')[1].split('\n').slice(1).join('\n'), who = async () => (await db.all(`select id from roles where caps @> '["outbox.send"]' and rank>=3 order by id`)).map(x => x.id), take = () => db.all(`update roles set caps=caps-'outbox.send' where rank=3`)
+  const before = await who(); await take(); await db.all(`delete from settings where key='leads_outbox'`); assert.deepEqual(await who(), [])
+  await db.all(sql); assert.deepEqual(await who(), before); assert.ok(before.includes('lead-pr') && !before.includes('member'))
+  await take(); await db.all(sql); assert.deepEqual(await who(), []); await db.all(`update roles set caps=caps||'["outbox.send"]'::jsonb where rank=3`)
 })
