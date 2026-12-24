@@ -45,20 +45,19 @@ function screen(e: Row, { up, ...rest }: Row) {
   }
 }
 
-export type Tools = { slow: (c: Context, k: string, n: number) => Promise<void>; calm: (c: Context, k: string, n: number) => void; human: (c: Context) => Promise<void> }
-export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }: Tools) {
+export type Tools = { opens: <T>(c: Context, k: string, get: () => Promise<T>) => Promise<T>; slow: (c: Context, k: string, n: number) => Promise<void>; calm: (c: Context, k: string, n: number) => void; human: (c: Context) => Promise<void> }
+export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human, opens }: Tools) {
   // ---------- the big screen
-  pub.get('/live/:slug', async c => { calm(c, 'live', 600); const e = need(await db.one(`select z.*,${DAY} from events z where slug=$1 and status in('approved','open','live','done')`, [c.req.param('slug')]), 'That event'); return c.json(screen(e, e.day_)) })
+  pub.get('/live/:slug', async c => { calm(c, 'live', 4000); const e = need(await db.one(`select z.*,${DAY} from events z where slug=$1 and status in('approved','open','live','done')`, [c.req.param('slug')]), 'That event'); return c.json(screen(e, e.day_)) })
 
   // ---------- from a ticket
   const HELD = `select a.id aid,a.name person,a.checked_in_at,a.entry_id,n.team_name,e.* from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1 and a.active and n.status='confirmed'`
   const holder = async (q: Q, k: string) => need(await q.one(HELD, [k.toUpperCase()]), 'That ticket')
   pub.get('/ticket/:k/day', async c => {
-    calm(c, 'day', 900)
-    const t = need(await db.one(`with z as (${HELD}) select z.*,${DAY},${mine('z.id', 'z.aid')} items_,
+    const t = await opens(c, 'day', async () => need(await db.one(`with z as (${HELD}) select z.*,${DAY},${mine('z.id', 'z.aid')} items_,
       ${list('select name,checked_in_at is not null here from attendees where entry_id=z.entry_id and active order by id')} team_,
       ${list('select d.id,d.body,d.place,d.status,d.created_at,u.name helper from desk d left join users u on u.id=d.taken_by where d.attendee_id=z.aid order by d.id desc limit 5')} asks_,
-      ${list('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=z.entry_id')} project_ from z`, [c.req.param('k').toUpperCase()]), 'That ticket'), here = !!t.checked_in_at
+      ${list('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=z.entry_id')} project_ from z`, [c.req.param('k').toUpperCase()]), 'That ticket')), here = !!t.checked_in_at
     return c.json({
       ...screen(t, t.day_), here, wifi: here && t.status == 'live' && t.live.wifi?.name ? t.live.wifi : null,
       items: t.items_, team: t.team_, asks: dated(t.asks_, 'created_at'), project: dated(t.project_, 'updated_at')[0] ?? null,
@@ -162,7 +161,7 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }
     return c.json({ ok: true, ...(o.demo && link ? { link } : {}) })
   })
   pub.get('/my/:t', async c => {
-    await slow(c, 'mp', 120); const p = (await db.one('select email from passes where token=$1 and expires_at>now()', [sha(c.req.param('t'))])) ?? fail(404, 'This link has run out. Ask for a new one.')
+    const p = await opens(c, 'mp', async () => (await db.one('select email from passes where token=$1 and expires_at>now()', [sha(c.req.param('t'))])) ?? fail(404, 'This link has run out. Ask for a new one.'))
     const went = await db.all(`select e.id,e.title,e.slug,e.starts_at,e.status,a.name,a.code ticket,n.team_name,n.status seat,a.checked_in_at is not null came,(select count(*)::int-1 from attendees m where m.entry_id=n.id and m.active) mates,
       case when p.id is not null then json_build_object('title',p.title,'award',case when ${SEEN} then p.award else '' end) end project,
       (select coalesce(json_agg(json_build_object('code',x.code,'kind',x.kind,'note',x.note) order by x.kind),'[]') from certificates x where x.attendee_id=a.id and not x.revoked and (x.kind<>'winner' or p.award_pos is null or ${SEEN})) certificates

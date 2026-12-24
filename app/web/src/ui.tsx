@@ -34,19 +34,23 @@ export async function api<T = any>(path: string, method = 'GET', body?: unknown,
   try { r = await fetch('/api' + path, { method, headers: { ...(method == 'GET' ? {} : { 'x-hwi': '1' }), ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
   const d = await r.json().catch(() => null)
   if (r.status == 401 && !path.startsWith('/public')) { dispatchEvent(new Event('signed-out')) }
-  if (!r.ok) throw new Error(d?.error ?? 'Something broke. Try again.')
+  if (!r.ok) throw Object.assign(new Error(d?.error ?? 'Something broke. Try again.'), { status: r.status })
   return d
 }
 export function useApi<T = any>(path: string | null, every = 0) {
   const v = useSyncExternalStore(f => (vs.add(f), () => { vs.delete(f) }), () => version)
   const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path })
   useEffect(() => {
-    if (!path) return; let on = true, at = 0
-    const load = () => { at = Date.now(); api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message })) }
+    if (!path) return; let on = true, at = 0, again: any = 0
+    const load = () => { at = Date.now(); api<T>(path).then(data => on && set({ path, data }), e => {
+      if (!on) return; set(o => o.path == path && o.data ? o : { path, error: e.status == 429 ? 'It’s busy right now. This page will open by itself in a moment.' : e.message })
+      // everyone in the hall opened it at once: come back at a random moment, so they don't all return together
+      if (e.status == 429) { clearTimeout(again); again = setTimeout(load, 5000 + Math.random() * 15000) }
+    }) }
     load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
     // nothing is asked while the page is hidden, so catch up as soon as someone looks again
     const back = () => { if (every && !document.hidden && Date.now() - at >= Math.min(every, 1e4)) load() }; document.addEventListener('visibilitychange', back)
-    return () => { on = false; clearInterval(t); document.removeEventListener('visibilitychange', back) }
+    return () => { on = false; clearInterval(t); clearTimeout(again); document.removeEventListener('visibilitychange', back) }
   }, [path, v, every])
   return s.path == path ? s : { path } as typeof s
 }
