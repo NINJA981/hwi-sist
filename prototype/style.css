@@ -167,3 +167,5 @@ nav .logo{display:flex;align-items:flex-end;gap:7px;font-size:19px;line-height:1
 #f{top:12px;left:21vw;width:min(46vw,380px)}.done #yp{font-size:14px;line-height:1.4}.done .end{flex-flow:row nowrap;gap:8px;white-space:nowrap}.done #f .btn{padding:9px 13px}#yn{font-size:13px;bottom:calc(12px + 100lvh - 100dvh)}#yn .tl{padding-block:0}}
 /* small fits: chapter names stay inside their ring on phones, short lists don't leave one word behind, footer links are easy to hit */
 @media(max-width:480px){.rings div{font-size:10px}}.how li{text-wrap:balance}.ft a{display:inline-block;padding-block:4px}
+/* moving to another page keeps the logo in place instead of blinking */
+@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}nav .logo{view-transition-name:logo}

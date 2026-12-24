@@ -11,6 +11,8 @@ alter table users add column if not exists late text not null default '', add co
 create table if not exists photos(user_id int primary key references users(id) on delete cascade, v text not null unique, data text not null);
 create table if not exists sessions(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
 create table if not exists invites(token text primary key, user_id int not null references users(id) on delete cascade, expires_at timestamptz not null);
+-- who made the link, so their links stop working when they leave or change role
+alter table invites add column if not exists made_by int references users(id) on delete cascade;
 
 create table if not exists events(
   id serial primary key, slug text not null unique, title text not null, summary text not null default '', about text not null default '', pitch text not null default '',

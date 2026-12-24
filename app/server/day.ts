@@ -1,11 +1,11 @@
 // The day of an event and what comes after it: the big screen, help, projects, judging, finding a team, and each person's own page.
 import type { Context, Hono } from 'hono'
 import * as z from 'zod'
-import { code, limited, sha, token } from './auth.ts'
+import { code, limited, network, sha, token } from './auth.ts'
 import { Drive } from './content.ts'
 import { mine } from './counter.ts'
 import { dated, list, type Db, type Q, type Row } from './db.ts'
-import { Email, Link, R, S, When, body, can, dayMs, fail, insert, log, mail, must, need, num, update, type C, type Env, type Opts } from './kit.ts'
+import { Email, Link, Name, R, S, When, body, can, dayMs, fail, insert, linky, log, mail, must, need, num, update, type C, type Env, type Opts } from './kit.ts'
 
 const SKILLS = ['Frontend', 'Backend', 'Mobile', 'Design', 'AI and data', 'Hardware', 'Pitching', 'First timer'] as const
 const SCENES = ['auto', 'clock', 'schedule', 'notices', 'demos', 'projects', 'winners', 'join'] as const
@@ -81,8 +81,10 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }
     await db.tx(async q => {
       const t = await holder(q, c.req.param('k')); await q.one('select 1 from entries where id=$1 for update', [t.entry_id])
       if (!taking(t)) fail(409, t.live.submit_by && Date.now() >= +new Date(t.live.submit_by) ? 'Time’s up. Projects are locked now.' : 'Projects aren’t open yet.')
-      const p = await q.one('select id from projects where entry_id=$1', [t.entry_id])
-      if (p) await update(q, 'projects', p.id, { ...b, updated_at: new Date() }); else await insert(q, 'projects', { ...b, event_id: t.id, entry_id: t.entry_id })
+      const p = await q.one('select * from projects where entry_id=$1', [t.entry_id])
+      // the crew said yes to what they saw, so changed words or links wait for another look
+      const same = p && (['title', 'line', 'about', 'demo', 'repo', 'video', 'drive', 'looking', 'contact'] as const).every(k => p[k] == b[k]) && String(p.tags) == String(b.tags)
+      if (p) await update(q, 'projects', p.id, { ...b, ...(same ? {} : { shown: false }), updated_at: new Date() }); else await insert(q, 'projects', { ...b, event_id: t.id, entry_id: t.entry_id })
     })
     return c.json({ ok: true })
   })
@@ -119,9 +121,12 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }
   pub.get('/events/:slug/seekers', async c => { const e = await matching(c.req.param('slug')); return c.json(await db.all('select id,kind,name,skills,needs,about from seekers where event_id=$1 and ok order by id desc limit 300', [e.id])) })
   pub.post('/events/:slug/seekers', async c => {
     await slow(c, 'seek', 60); await human(c); const e = await matching(c.req.param('slug'))
-    const b = await body(c, z.strictObject({ kind: z.enum(['person', 'team']), name: R(80), email: Email, skills: z.array(z.enum(SKILLS)).max(8), needs: z.array(z.enum(SKILLS)).max(8), about: S(300) }))
-    if (await db.one('select 1 from seekers where event_id=$1 and lower(email)=$2', [e.id, b.email])) fail(409, 'There’s already a card from this email. Open the link we sent you to change it.')
-    const k = code(16), ok = !o.send; await insert(db, 'seekers', { ...b, event_id: e.id, code: k, ok })
+    const b = await body(c, z.strictObject({ kind: z.enum(['person', 'team']), name: Name(80), email: Email, skills: z.array(z.enum(SKILLS)).max(8), needs: z.array(z.enum(SKILLS)).max(8), about: S(300) }))
+    const had = await db.one('select name,code from seekers where event_id=$1 and lower(email)=$2', [e.id, b.email]), k = had?.code ?? code(16), ok = !o.send
+    // with email on, a second try looks just like a first one on screen, and the link goes to the address again
+    if (had && ok) fail(409, 'There’s already a card from this email. Open your link to change it.')
+    if (had && await limited(db, `card:${e.id}:${b.email}`, 1, '1 day')) return c.json({ ok, code: null })
+    if (!had) await insert(db, 'seekers', { ...b, event_id: e.id, code: k, ok }); else b.name = had.name
     await mail(db, { name: b.name, email: b.email, kind: 'event', subject: `Your card for ${e.title}`, body: `Hi ${b.name},\n\nThis is your private link for finding a team at ${e.title}. Open it to put your card up, see who fits, or take it down:\n\n${o.site}/find/${k}\n\nIf this wasn’t you, ignore this message and nothing will be shown.` })
     // without email there's no way to check the address, so the link is handed over here instead
     return c.json({ ok, code: ok ? k : null })
@@ -135,11 +140,13 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human }
   pub.delete('/seek/:k', async c => { const s = await card(c.req.param('k')); await db.all('delete from seekers where id=$1', [s.id]); return c.json({ ok: true }) })
   pub.post('/seekers/:id/hello', async c => {
     await slow(c, 'hello', 20); await human(c)
-    const b = await body(c, z.strictObject({ name: R(80), email: Email, message: R(500) })); if (/https?:|www\./i.test(b.message)) fail(400, 'Leave links out of the message. You can swap those once you’re talking.')
+    const b = await body(c, z.strictObject({ name: Name(80), email: Email, message: R(500) })); if (linky(b.message)) fail(400, 'Leave links out of the message. You can swap those once you’re talking.')
+    // these go to strangers from the club's own address, so one person can only send a few a day
+    if (await limited(db, 'hi:' + b.email, 10, '1 day') || await limited(db, 'hi@' + network(o.ip(c)), 60, '1 day')) fail(429, 'That’s a lot of messages for one day. Try again tomorrow.')
     await db.tx(async q => {
       // each card can get a limited number of messages, because every one uses up the club's daily email
-      const s = need(await q.one(`update seekers s set hellos=hellos+1 from events e where s.id=$1 and s.ok and e.id=s.event_id and e.status='open' returning s.name,s.email,s.hellos,s.code,e.title`, [num(c)]), 'That card'); if (s.hellos > 25) fail(409, 'This card has had a lot of messages already. Try someone else.')
-      await mail(q, { name: s.name, email: s.email, kind: 'event', subject: `${b.name} wants to team up for ${s.title}`, body: `Hi ${s.name},\n\n${b.name} saw your card for ${s.title} and wrote:\n\n${b.message}\n\nReply to them at ${b.email}. We haven’t checked who they are, so meet in the open first.\n\nFound your team? Take your card down: ${o.site}/find/${s.code}` })
+      const s = need(await q.one(`update seekers s set hellos=hellos+1 from events e where s.id=$1 and s.ok and e.id=s.event_id and e.status='open' returning s.name,s.email,s.hellos,e.title`, [num(c)]), 'That card'); if (s.hellos > 25) fail(409, 'This card has had a lot of messages already. Try someone else.')
+      await mail(q, { name: s.name, email: s.email, kind: 'event', subject: `${b.name} wants to team up for ${s.title}`, body: `Hi ${s.name},\n\n${b.name} saw your card for ${s.title} and wrote:\n\n${b.message}\n\nReply to them at ${b.email}. We haven’t checked who they are, so meet in the open first.\n\nFound your team? Open the private link we sent you first and take your card down.` })
     }); return c.json({ ok: true })
   })
 

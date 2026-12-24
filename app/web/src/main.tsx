@@ -5,6 +5,7 @@ import { A, act, api, ClubCtx, Form, Logo, More, Panel, Ring, Toasts, go, refres
 import { Fresh, HowTo, Install } from './install'
 import { bring, have, rest, useParts } from './parts'
 import { seenToday, sawToday } from './seen'
+import { opened } from './open'
 
 const NAV: [string, string, string][] = [['', 'Today', 'M4 11l8-7 8 7v9h-5v-6H9v6H4z'], ['work', 'Work', 'M4 7l2 2 3-4M4 17l2 2 3-4M13 7h7M13 17h7'], ['events', 'Events', 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5'], ['people', 'People', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6M18 14.500c2.300.8 3.500 2.700 3.500 5.500'], ['money', 'Money', 'M6 4h12M6 9h12M6 4h4a5 5 0 0 1 0 10H6l8 7'], ['club', 'Club', 'M5 21V4h14l-4 5 4 5H5']]
 
@@ -55,6 +56,7 @@ function App() {
   // the door is where the Wi-Fi is worst, so the code reader is fetched before anyone taps Scan
   useEffect(() => { if (path[3] == 'checkin' || path[3] == 'counter') import('jsqr').catch(() => {}) }, [path[3]])
   useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
+  useEffect(() => { if (!inApp || path[1] == 'invite' || ready && here != 'wait') opened() }, [inApp, ready, here])
   if (here == 'yes') shown.current = !inApp ? <Open path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}>{hello ? <Hello key={club.me.id} done={() => setGreeted(true)} /> : <Shell path={path} />}</ClubCtx.Provider> : <Door />
   return <>{here == 'no' ? <p className="empty" role="alert" style={{ padding: '20vh 24px', textAlign: 'center' }}>This page didn’t load. Check your connection, then <button className="btn" onClick={() => location.reload()}>Try again</button></p> : shown.current}<Toasts /></>
 }

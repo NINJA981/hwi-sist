@@ -7,6 +7,7 @@ import { type Db } from './db.ts'
 import { remind } from './mail.ts'
 import { openLocal } from './db-local.ts'
 import { connect, db as perRequest, withDb } from './db-pg.ts'
+import { network } from './auth.ts'
 
 // With TEST_DATABASE_URL set, this runs on a real Postgres with one connection per request, like production.
 const REAL = process.env.TEST_DATABASE_URL, PW = 'a'.repeat(43)
@@ -128,7 +129,9 @@ test('money needs a second person', async () => {
 test('recruiting: closed by default, private to the right team, ends in an invitation', async () => {
   const a = { name: 'App', email: 'app@example.com', year: '1', course: 'c', first_team: 'design', second_team: null, answers: { 'Why do you want to join?': 'why' }, consent: true }
   assert.equal((await call(null, 'POST', '/public/apply', a)).s, 409); assert.equal((await call('design', 'PATCH', '/settings', { recruiting: true })).s, 403); assert.equal((await call('pres', 'PATCH', '/settings', { recruiting: true })).s, 200)
-  assert.equal((await call(null, 'POST', '/public/apply', { ...a, consent: false })).s, 400); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 200); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 409)
+  assert.equal((await call(null, 'POST', '/public/apply', { ...a, consent: false })).s, 400); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 200); assert.equal((await call(null, 'POST', '/public/apply', a)).s, 200, 'the answer never says who applied before')
+  assert.equal((await db.one(`select count(*)::int n from applicants where email='app@example.com'`))!.n, 1); assert.equal((await db.one(`select count(*)::int n from outbox where email='app@example.com' and subject like 'We already%'`))!.n, 1)
+  assert.equal((await call(null, 'POST', '/public/apply', { ...a, answers: {} })).s, 400); assert.equal((await call(null, 'POST', '/public/apply', { ...a, email: 'other@example.com', answers: {} })).s, 400, 'a missing answer looks the same for everyone')
   const id = (await call('design', 'GET', '/applicants')).d[0].id; assert.equal((await call('tech', 'GET', '/applicants')).d.length, 0); assert.equal((await call('tech', 'GET', `/applicants/${id}`)).s, 404); assert.equal((await call('mem', 'GET', `/applicants/${id}`)).s, 404)
   const mv = (w: string, to: string, x = {}) => call(w, 'POST', `/applicants/${id}/move`, { to, ...x })
   await mv('design', 'shortlisted'); assert.equal((await mv('design', 'interview')).s, 400); assert.equal((await mv('design', 'interview', { interview_at: soon(24), interviewer: ids.mem })).s, 200)
@@ -137,7 +140,7 @@ test('recruiting: closed by default, private to the right team, ends in an invit
   assert.equal((await mv('design', 'proposed', { offer_team: 'design', offer_title: 'Posters' })).s, 200); assert.equal((await mv('design', 'selected')).s, 403); assert.equal((await mv('pres', 'selected')).s, 200)
   const m = (await call('pres', 'GET', '/outbox')).d.find((x: any) => x.subject.startsWith('Welcome')), link = m.body.match(/invite\/(\S+)/)[1]
   await join('words', 'lead-content', 'content'); const hid = (await call('words', 'GET', '/outbox')).d.find((x: any) => x.id == m.id); assert.equal(hid.body, ''); assert.equal(hid.locked, true, 'a welcome link is not shown to someone who only sends messages')
-  assert.ok((await call('words', 'GET', '/outbox')).d.some((x: any) => x.body && !x.locked), 'ordinary messages still show')
+  await call('pres', 'POST', '/outbox', { name: 'S', email: 's@example.com', subject: 'Hall', body: 'Is it free?' }); assert.ok((await call('words', 'GET', '/outbox')).d.some((x: any) => x.body && !x.locked), 'messages people wrote still show')
   for (const [how, path, b] of [['PATCH', '/outbox/' + m.id, { email: 'thief@example.com' }], ['DELETE', '/outbox/' + m.id, undefined], ['POST', '/outbox/sent', { ids: [m.id], sent: true }]] as const) assert.equal((await call('words', how, path, b)).s, 403)
   assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 200); assert.equal((await call(null, 'POST', '/public/invite/' + link, { password: PW })).s, 404); for (const w of ['design', 'tech']) assert.equal((await call(w, 'GET', '/outbox')).s, 200, 'every team lead has the Outbox'); for (const w of ['mem', 'vol']) assert.equal((await call(w, 'GET', '/outbox')).s, 403)
 })
@@ -407,4 +410,47 @@ test('a page lists only the code and questions its address needs', async () => {
 test('nothing on the site is fetched from Google', () => {
   assert.doesNotMatch(CSP, /google|gstatic/); for (const f of ['web/index.html', ...['index', 'home', 'team', 'privacy', 'offline'].map(n => `../prototype/${n}.html`)]) assert.doesNotMatch(readFileSync(f, 'utf8'), /googleapis|gstatic/, f)
   for (const f of ['hanken.woff2', 'hanken-more.woff2', 'hanken-OFL.txt']) assert.ok(existsSync('../prototype/vendor/' + f), f)
+})
+// ---------- the security audit of 25 December 2026
+test('safety: executives can’t open each other’s accounts, and old links die with the person who made them', async () => {
+  await join('exec2', 'executive', null); const at = (id: number) => `/people/${id}`
+  assert.equal((await call('exec', 'POST', at(ids.exec2) + '/link')).s, 403); assert.equal((await call('exec', 'PATCH', at(ids.exec2), { email: 'mine@example.com' })).s, 403)
+  assert.equal((await call('exec', 'POST', '/people', { name: 'Sock', email: 'sock@example.com', role: 'executive', team: null, title: '' })).s, 403); assert.equal((await call('exec', 'PATCH', at(ids.mem), { role: 'executive' })).s, 403)
+  assert.equal((await call('exec', 'PATCH', at(ids.exec2), { role: 'executive', title: 'Exec' })).s, 200, 'a save that keeps the role still works')
+  const link = async (who: string, id: number) => { const r = await call(who, 'POST', at(id) + '/link'); assert.equal(r.s, 200); return '/public/invite/' + r.d.link.split('/').pop() }
+  let l = await link('exec2', ids.vol); assert.equal((await call(null, 'GET', l)).s, 200); assert.equal((await call('pres', 'PATCH', at(ids.exec2), { active: false })).s, 200); assert.equal((await call(null, 'POST', l, { password: PW })).s, 404, 'their links go with them')
+  l = await link('pres', ids.vol); assert.equal((await call('vol', 'POST', '/profile/password', { old: PW, password: PW })).s, 200); assert.equal((await call(null, 'GET', l)).s, 404, 'a new password ends old links')
+})
+test('safety: a lead sees that the site’s emails exist, and nothing in them', async () => {
+  const e = await openEvent(5), t = (await reg(e.slug, ['quiet'])).d.tickets[0].code, m = await db.one(`select id from outbox where body like $1`, ['%' + t]), see = async (w: string) => (await call(w, 'GET', '/outbox')).d.find((x: any) => x.id == m!.id)
+  const d = await see('design'); assert.equal(d.locked, true); assert.ok(!JSON.stringify(d).includes('quiet')); assert.ok(!JSON.stringify(d).includes(t)); assert.match((await see('pres')).body, new RegExp(t))
+  for (const [how, path, b] of [['PATCH', '/outbox/' + m!.id, { email: 'thief@example.com' }], ['DELETE', '/outbox/' + m!.id, undefined], ['POST', '/outbox/sent', { ids: [m!.id], sent: true }], ['POST', '/outbox/send', { ids: [m!.id] }]] as const) assert.ok([403, 409].includes((await call('design', how, path, b)).s), path)
+  assert.equal((await db.one('select email from outbox where id=$1', [m!.id]))!.email, 'quiet@example.com')
+})
+test('safety: closed meetings stay closed, and yes to an amount means that amount', async () => {
+  const mk = async (x: object) => (await call('pres', 'POST', '/meetings', { title: 'Zq private', starts_at: soon(5), place: '', team: null, agenda: '', ...x })).d.id, a = await mk({ leads: true }), b = await mk({ invited: [ids.vol, ids.tech] }), open = await mk({})
+  const see = async (w: string) => { const l = (await call(w, 'GET', '/meetings')).d.map((x: any) => x.id), s = (await call(w, 'GET', '/search?q=Zq')).d.filter((x: any) => x.kind == 'Meeting').length, on = [a, b, open].filter(x => l.includes(x)); assert.equal(on.length, s); return on }
+  assert.deepEqual(await see('mem'), [open]); assert.deepEqual(await see('design'), [a, open]); assert.deepEqual(await see('tech'), [a, b, open]); assert.deepEqual(await see('pres'), [a, b, open])
+  const m = (await call('mem', 'POST', '/money', { kind: 'budget', title: 'Pens', amount: 500, note: '', receipt: '', team: 'design', event_id: null })).d; assert.equal((await call('mem', 'PATCH', `/money/${m.id}`, { amount: 50000 })).s, 200)
+  assert.equal((await call('exec', 'POST', `/money/${m.id}/decide`, { to: 'approved', decision: '', amount: 500 })).s, 409); assert.equal((await call('exec', 'POST', `/money/${m.id}/decide`, { to: 'approved', decision: '', amount: 50000 })).s, 200)
+  assert.equal((await call('vol', 'PATCH', '/settings', {})).s, 400)
+})
+test('safety: strangers can’t mail links in a name, or learn who registered', async () => {
+  const e = await openEvent(20, { team_max: 4 }), go = (people: object[], team_name = 'T') => call(null, 'POST', `/public/events/${e.slug}/register`, { team_name, people, answers: {}, idem: randomUUID() })
+  for (const name of ['You won https://evil.example/pay', 'evil.com', 'Ann\nBcc: x', 'www.evil.example', 'a\u202eb']) assert.equal((await go([{ name, email: 'v1@example.com' }])).s, 400, name)
+  assert.equal((await go([{ name: 'Ann', email: 'v1@example.com' }], 'bit.ly/x')).s, 400)
+  for (const [i, name] of ['S.Venkat', 'K. Aarthi', 'Mary-Ann D’Souza', 'வெங்கட்', 'Mohan.K.R'].entries()) assert.equal((await go([{ name, email: `real${i}@example.com` }])).s, 200, name)
+  const r = await go([{ name: 'New', email: 'fresh@example.com' }, { name: 'Old', email: 'real1@example.com' }]); assert.equal(r.s, 409); assert.ok(!r.d.error.includes('@'))
+})
+test('safety: hidden page parts stay on the server, and the size limit counts what arrives', async () => {
+  const e = await openEvent(5), block = (title: string, hidden: boolean) => ({ type: 'text', title, body: title, hidden, items: [] }); assert.equal((await call('pres', 'PATCH', `/events/${e.id}`, { page: { blocks: [block('SECRET PRIZE', true), block('Shown', false)] } })).s, 200)
+  for (const p of ['/public/events', '/public/events/' + e.slug]) { const t = JSON.stringify((await call(null, 'GET', p)).d); assert.ok(t.includes('Shown')); assert.ok(!t.includes('SECRET'), p) }
+  const big = new ReadableStream({ start(c) { for (let i = 0; i < 40; i++) c.enqueue(new TextEncoder().encode('x'.repeat(10_000))); c.close() } })
+  const r = await app.request('/api/public/login', { method: 'POST', headers: { 'x-hwi': '1' }, body: big, duplex: 'half' } as any); assert.equal(r.status, 400); assert.match(((await r.json()) as any).error, /too much/)
+})
+test('safety: guessing from elsewhere can’t lock someone out, and IPv6 blocks count as one', async () => {
+  let at = 'home'; const a = createApp(REAL ? perRequest : db, { site: 'http://test', setupKey: '', ip: () => at }), run = async (password: string) => { const f = async () => (await a.request('/api/public/login', { method: 'POST', headers: { 'x-hwi': '1', 'content-type': 'application/json' }, body: JSON.stringify({ email: 'tech@example.com', password }) })).status; return REAL ? withDb(REAL, f, () => {}) : f() }
+  assert.equal(await run(PW), 200); for (let i = 0; i < 48; i++) { at = 'bad' + Math.floor(i / 7); await run('b'.repeat(43)) }
+  at = 'elsewhere'; assert.equal(await run(PW), 429, 'a new place waits'); at = 'home'; assert.equal(await run(PW), 200, 'home still works')
+  assert.equal(network('2401:4900:1c2a:77::1'), network('2401:4900:1c2a:77:aaaa:bbbb:cccc:dddd')); assert.notEqual(network('2401:4900:1c2a:78::1'), network('2401:4900:1c2a:77::1')); assert.equal(network('2401::1'), '2401:0:0:0'); assert.equal(network('10.0.0.7'), '10.0.0.7')
 })
