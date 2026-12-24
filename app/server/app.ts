@@ -1,25 +1,17 @@
-import { BATCH, deliver, queue, type Send } from './mail.ts'
+import { BATCH, deliver } from './mail.ts'
+import { contentRoutes, follow, plan } from './content.ts'
+import { crewDay, publicDay } from './day.ts'
 import { Hono, type Context } from 'hono'
 import { HTTPException } from 'hono/http-exception'
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie'
 import * as z from 'zod'
 import { CAPS, type Db, type Q, type Row } from './db.ts'
 import { check, code, hash, KEY, limited, sha, token } from './auth.ts'
+import { Email, Hex, Id, Link, R, S, Team, When, body, can, dueFor, fail, inTeam, insert, ist, log, mail, must, mustTeam, need, num, pack, runs, top, update, type C, type Env, type Opts, type User } from './kit.ts'
 
-type User = { id: number; name: string; email: string; role: string; rank: number; team: string | null; title: string; bio: string; late: string; ask: string; photo: string | null; link: string; socials: Record<string, string>; publish: boolean; welcomed: boolean; term: string; all_teams: boolean; caps: string[] }
-type Env = { Variables: { u: User } }
-type C = Context<Env>
-export type Opts = { site: string; setupKey: string; demo?: boolean; ip: (c: Context) => string; turnstile?: { site: string; secret: string }; send?: Send }
 
-const fail = (s: 400 | 401 | 403 | 404 | 409 | 429, message: string): never => { throw new HTTPException(s, { message }) }
-const need = <T>(v: T | undefined | null, what = 'That'): T => v ?? fail(404, `${what} isn’t here. It may have been removed.`)
 
 // ---------- input
-const S = (max = 200) => z.string().trim().max(max, `Keep it under ${max} characters.`)
-const R = (max = 200) => S(max).min(1, 'This can’t be empty.')
-const Id = z.number().int().positive().nullable()
-const When = z.iso.datetime({ offset: true, error: 'Pick a date and time.' }).nullable()
-const Email = z.string().trim().toLowerCase().pipe(z.email('That email doesn’t look right.').max(200))
 /** A profile on one site: a full link, a link without https://, or just the handle (with or without @). Always stored as a full https link. */
 const social = (host: string, path: string, name: string) => z.string().trim().max(200).transform((v, x) => {
   if (!v) return ''
@@ -35,7 +27,6 @@ const Socials = z.strictObject({ linkedin: social('linkedin.com', 'in/', 'Linked
   .transform(o => Object.fromEntries(Object.entries(o).filter(([, v]) => v)))
 /** A picture on a certificate: one uploaded here, or a link to one already online. */
 const Img = z.union([z.literal(''), z.string().regex(/^\/api\/public\/image\/[A-Z0-9]{16}$/), z.url({ protocol: /^https$/ }).max(500)])
-const Hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'Pick a colour.')
 const KINDS = ['participant', 'winner', 'crew', 'guest'] as const
 const CertText = z.strictObject({ heading: S(80), body: S(400) })
 /** Where one thing sits on the page: x, y and w are percentages of the paper, z is its size next to normal. */
@@ -54,8 +45,6 @@ const CertDesign = z.strictObject({
 }).partial()
 /** The design a certificate of this event gets: the club's, with whatever the event changed on top. */
 const designFor = (club: Row, ev: Row) => ({ ...club, ...ev, texts: { ...club?.texts, ...ev?.texts } })
-const Link = z.union([z.literal(''), z.url({ protocol: /^https$/, error: 'Use a full link that starts with https://' }).max(500)])
-const Team = z.string().max(40).nullable()
 const Pass = z.string().regex(KEY, 'Refresh the page and try again.')
 /** note shows text and asks nothing. per 'person' asks it of each person in a team. Answers are kept under the label, so labels can't repeat. */
 const QTYPES = ['short', 'long', 'choice', 'many', 'yes', 'email', 'phone', 'number', 'date', 'url', 'note'] as const
@@ -71,13 +60,6 @@ const Page = z.strictObject({
   blocks: z.array(z.strictObject({ type: z.enum(BLOCKS), title: S(120), body: S(10000), hidden: z.boolean().optional(), items: z.array(Item).max(100) })).max(30),
 }).partial()
 const Day = z.strictObject({ label: S(80), starts_at: When.refine(v => v, 'Each day needs a start time.'), ends_at: When.refine(v => v, 'Each day needs an end time.'), place: S() })
-const body = async <T extends z.ZodType>(c: Context, s: T): Promise<z.output<T>> => {
-  const r = s.safeParse(await c.req.json().catch(() => fail(400, 'That request couldn’t be read.')))
-  if (r.success) return r.data
-  const i = r.error.issues[0]
-  return fail(400, `${i.path.length ? String(i.path.at(-1)).replaceAll('_', ' ') + ': ' : ''}${i.message}`)
-}
-const num = (c: Context, k = 'id') => { const n = Number(c.req.param(k)); return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : fail(404, 'Not found.') }
 const SHAPE: Record<string, [RegExp, string]> = {
   email: [/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'needs an email address'], phone: [/^\+?[0-9][0-9 ()-]{6,19}$/, 'needs a phone number'], number: [/^-?\d+(\.\d+)?$/, 'needs a number'],
   date: [/^\d{4}-\d{2}-\d{2}$/, 'needs a date'], url: [/^https?:\/\/\S+\.\S+$/, 'needs a full link, starting with https://'],
@@ -98,26 +80,8 @@ const answersFor = (qs: any[], given: Record<string, string> = {}, who: 'team' |
   }
   return out
 }
-/** A date in India, as YYYY-MM-DD, so due dates don't slip a day for people signing in from elsewhere. */
-const ist = (d: Date | string | number) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-const dayMs = 864e5
-/** Due date of a checklist task: days before the start, or after the end when negative. */
-const dueFor = (e: Row, before: number | null) => before == null || !e.starts_at ? null : ist(+new Date(before < 0 ? e.ends_at ?? e.starts_at : e.starts_at) - before * dayMs)
-// column names only ever come from the schemas in this file, never from the request
-const insert = (q: Q, t: string, o: Row) => { const k = Object.keys(o); return q.one(`insert into ${t}(${k}) values(${k.map((_, i) => '$' + (i + 1))}) returning *`, k.map(x => pack(o[x]))) as Promise<Row> }
-const update = (q: Q, t: string, id: number, o: Row) => { const k = Object.keys(o); return k.length ? q.one(`update ${t} set ${k.map((x, i) => `${x}=$${i + 2}`)} where id=$1 returning *`, [id, ...k.map(x => pack(o[x]))]) : q.one(`select * from ${t} where id=$1`, [id]) }
-const pack = (v: any) => v && typeof v == 'object' && !(v instanceof Date) ? JSON.stringify(v) : v
 
 // ---------- rules
-const can = (u: User, cap: string) => u.caps.includes(cap)
-const must = (u: User, cap: string) => { if (!can(u, cap)) fail(403, 'Your role can’t do that. Ask a lead or the president.') }
-/** President and vice president. Nothing in the club is out of their reach. */
-const top = (u: User) => u.rank <= 1
-const inTeam = (u: User, team: string | null | undefined) => u.all_teams || (!!team && team === u.team)
-const mustTeam = (u: User, team: string | null | undefined) => { if (!inTeam(u, team)) fail(403, 'That belongs to another team.') }
-const runs = (u: User, e: Row) => can(u, 'events.manage') && inTeam(u, e.team) || e.lead_id === u.id
-const log = (q: Q, u: User | null, action: string, kind: string, ref?: number) => q.all('insert into history(user_id,action,kind,ref) values($1,$2,$3,$4)', [u?.id ?? null, action, kind, ref ?? null])
-const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string }) => (queue(), insert(q, 'outbox', m))
 
 export const gaps = (e: Row) => ([
   ['A one-line summary', e.summary], ['A date', e.starts_at], ['A place', e.place], ['Number of seats', e.capacity > 0],
@@ -173,17 +137,17 @@ function calendar(t: Row, link: string) {
 /** WhatsApp and friends don't run our code, so a shared event link needs its name and date in the page itself. */
 export async function shell(q: Q, html: string, path: string, site: string) {
   // the public pages are yellow from the first moment, not white until the code arrives
-  if (/^\/(e|apply|t|verify)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
+  if (/^\/(e|apply|t|verify|projects|judge|find|my)(\/|$)/.test(path)) html = html.replace('<html lang="en">', '<html lang="en" style="background:#fac800">')
   const v = /^\/verify\/([A-Za-z0-9]+)\/?$/.exec(path)
   if (v) {
     const x = await q.one('select x.name,e.title from certificates x join events e on e.id=x.event_id where x.code=$1 and not x.revoked', [v[1].toUpperCase()]).catch(() => null); if (!x) return html
     const og = Object.entries({ title: `${x.name}: ${x.title}`, description: 'A certificate from HWI SIST. Open it to check it’s real.', url: site + path, image: site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, s]) => `<meta property="og:${k}" content="${esc(s)}">`).join('')
     return html.replace(/<title>.*?<\/title>/s, () => `<title>Certificate</title>${og}<meta name="twitter:card" content="summary_large_image">`)
   }
-  const m = /^\/(e|apply)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
+  const m = /^\/(e|apply|projects)(?:\/([\w-]+))?\/?$/.exec(path); if (!m) return html
   const e = m[2] && m[1] == 'e' ? await q.one(`select title,summary,starts_at,place,page from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [m[2]]).catch(() => null) : null
-  const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : 'Join the HWI SIST crew'
-  const d = e ? [e.starts_at && new Date(e.starts_at).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }), e.place, e.summary].filter(Boolean).join('. ') : m[1] == 'e' ? 'Hackathons, workshops and more from the HackWithIndia chapter at Sathyabama.' : 'You don’t have to code. You do have to turn up.'
+  const t = e ? e.title : m[1] == 'e' ? 'Events at HWI SIST' : m[1] == 'projects' ? 'Built at HWI SIST' : 'Join the HWI SIST crew'
+  const d = e ? [e.starts_at && new Date(e.starts_at).toLocaleString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }), e.place, e.summary].filter(Boolean).join('. ') : m[1] == 'e' ? 'Hackathons, workshops and more from the HackWithIndia chapter at Sathyabama.' : m[1] == 'projects' ? 'What teams made at our hackathons.' : 'You don’t have to code. You do have to turn up.'
   const og = Object.entries({ title: t, description: d, url: site + path, image: e?.page?.cover || site + '/og.png', site_name: 'HWI SIST', type: 'website' }).map(([k, v]) => `<meta property="og:${k}" content="${esc(v)}">`).join('')
   return html.replace(/<title>.*?<\/title>/s, () => `<title>${esc(t)}</title><meta name="description" content="${esc(d)}">${og}<meta name="twitter:card" content="summary_large_image">`)
 }
@@ -293,7 +257,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json(r)
   })
   const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.ends_at,e.place,e.days,e.status event_status,
-    exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked order by x.kind='participant' desc limit 1) certificate
+    exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked and not(x.kind='winner' and exists(select 1 from projects p join events e on e.id=p.event_id where p.entry_id=a.entry_id and p.award_pos is not null and (select count(*) from projects w where w.event_id=p.event_id and w.award_pos>=p.award_pos)>e.revealed)) order by x.kind='participant' desc limit 1) certificate
     from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
   pub.get('/ticket/:k', async c => { await slow(c, 'tk', 300); const { id, entry_id, event_id, ...t } = await ticket(db, c.req.param('k')); return c.json(t) })
   // the event as a calendar file, one entry a day, with the ticket link inside
@@ -338,6 +302,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ok: true })
   })
 
+  publicDay(pub, db, o, { slow, human })
   pub.all('*', () => fail(404, 'Not found.'))
   api.route('/public', pub)
 
@@ -370,6 +335,7 @@ export function createApp(db: Db, o: Opts) {
         ...(can(u, 'money.approve') ? await db.all(`select 'money' kind,id,title from money where status='pending' and ($2 or created_by is distinct from $1) order by id`, [id, top(u)]) : []),
         ...(can(u, 'recruit.decide') ? await db.all(`select 'applicant' kind,id,name title from applicants where stage='proposed' order by id`) : []),
         ...(can(u, 'tasks.manage') ? await db.all(`select 'task' kind,id,title from tasks where status='review' and ($1 or team=$2) and assignee is distinct from $3 order by id`, [u.all_teams, u.team, id]) : []),
+        ...(can(u, 'post.write') && (u.all_teams || u.team == 'content') ? await db.all(`select 'content' kind,id,title from content where stage='review' and not exists(select 1 from events e where e.id=event_id and e.status='cancelled') order by post_at nulls last,id`) : []),
       ],
       applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
       messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body not like '%/app/invite/%'"}`),
@@ -404,6 +370,7 @@ export function createApp(db: Db, o: Opts) {
       ...await db.all(`select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1 and starts_at<$2 and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($4::int) else not leads or $3 end)`, [...p, u.rank <= 3, u.id]),
       ...await db.all(`select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$3 and due>=left($1,10) and due<=left($2,10)`, [...p, u.id]),
       ...await db.all(`select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$3 and stage='interview' and interview_at>=$1 and interview_at<$2`, [...p, u.id]),
+      ...await db.all(`select 'content' kind,id,title,post_at as at,'content' team from content where post_at>=$1 and post_at<$2 and not exists(select 1 from events e where e.id=event_id and e.status='cancelled')`, p),
     ])
   })
 
@@ -532,6 +499,7 @@ export function createApp(db: Db, o: Opts) {
       const n = await update(q, 'events', id, b); if (['open', 'live'].includes(e.status) && (!n!.starts_at || !n!.place || !n!.summary)) fail(409, 'People have registered for this, so it needs a summary, date and place.')
       // checklist tasks keep their distance from the event when it moves, unless they're finished
       if ('starts_at' in b || 'ends_at' in b || 'days' in b) for (const t of await q.all(`select id,before from tasks where event_id=$1 and before is not null and status<>'done'`, [id])) await q.all('update tasks set due=$2 where id=$1', [t.id, dueFor(n!, t.before)])
+      if ('starts_at' in b || 'ends_at' in b || 'days' in b) await follow(q, n!)
       if (b.capacity != null) await promote(q, id, o.site); await log(q, u, `Changed “${e.title}”`, 'event', id)
     })
     return c.json({ ok: true })
@@ -548,6 +516,8 @@ export function createApp(db: Db, o: Opts) {
       await q.all('update events set status=$2 where id=$1', [id, to])
       if (to == 'cancelled' && e.status != 'done') for (const a of await q.all('select name,email from attendees where event_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `Cancelled: ${e.title}`, body: `Hi ${a.name},\n\n${e.title} isn’t happening any more. We’re sorry. You don’t need to do anything.` })
       if (to == 'open') await promote(q, id, o.site)
+      // an approved event gets its social media posts planned, for the Content Desk to fill in
+      if (to == 'approved' && e.status == 'proposed') await plan(q, e, u)
       await log(q, u, `Moved “${e.title}” to ${to}`, 'event', id)
     })
     return c.json({ ok: true })
@@ -557,6 +527,8 @@ export function createApp(db: Db, o: Opts) {
     const u = c.var.u; must(u, 'delete'); const e = await boss(c)
     await db.tx(async q => {
       await q.one('select 1 from events where id=$1 for update', [e.id])
+      // posts that already went out stay as a record; the rest were only for this event
+      await q.all(`delete from comments where kind='content' and ref in(select id from content where event_id=$1 and stage<>'posted')`, [e.id]); await q.all(`delete from content where event_id=$1 and stage<>'posted'`, [e.id])
       for (const t of ['tasks', 'money']) await q.all(`update ${t} set event_id=null where event_id=$1`, [e.id])
       for (const t of ['visits', 'feedback', 'certificates', 'attendees', 'entries', 'desk']) await q.all(`delete from ${t} where event_id=$1`, [e.id])
       await q.all('delete from events where id=$1', [e.id]); await log(q, u, `Deleted the event “${e.title}” and its ${e.seats} registrations`, 'event')
@@ -612,7 +584,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ title: e.title, status: e.status, seats: e.seats, day, today: today(e), days: e.days, arrived: (await db.one('select count(*)::int n from visits where event_id=$1 and day=$2', [e.id, day]))!.n,
       found: q.length < 2 ? [] : await db.all(`select a.code,a.name,n.team_name,n.status,(select at from visits v where v.attendee_id=a.id and v.day=$3) checked_in_at from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + q.replace(/[%_\\]/g, '\\$&') + '%', day]),
       recent: await db.all('select a.name,n.team_name,v.at checked_in_at from visits v join attendees a on a.id=v.attendee_id join entries n on n.id=a.entry_id where v.event_id=$1 and v.day=$2 order by v.at desc limit 8', [e.id, day]),
-      desk: await db.all('select d.*,u.name by_name from desk d left join users u on u.id=d.created_by where event_id=$1 order by status desc,d.id desc limit 50', [e.id]) })
+      desk: await db.all('select d.*,coalesce(u.name,a.name) by_name,t.name taken_name from desk d left join users u on u.id=d.created_by left join attendees a on a.id=d.attendee_id left join users t on t.id=d.taken_by where d.event_id=$1 order by status desc,d.id desc limit 50', [e.id]) })
   })
   api.post('/events/:id/checkin', async c => {
     const e = await door(c), b = await body(c, z.strictObject({ code: R(200), day: z.number().int().min(0).nullable().optional() })), k = b.code.split('/').pop()!.toUpperCase(), day = dayOf(e, b.day)
@@ -620,8 +592,9 @@ export function createApp(db: Db, o: Opts) {
     // one visit per person per day is the primary key, so two scanners can't both let the same ticket in
     const hit = await db.one(`with a as (select a.id,a.name,n.team_name from attendees a join entries n on n.id=a.entry_id where n.status='confirmed' and a.code=$1 and a.event_id=$2 and a.active),
       v as (insert into visits(attendee_id,event_id,day,by) select id,$2,$4,$3 from a on conflict do nothing returning attendee_id)
-      update attendees x set checked_in_at=coalesce(x.checked_in_at,now()),checked_in_by=coalesce(x.checked_in_by,$3) from v join a on a.id=v.attendee_id where x.id=v.attendee_id returning a.name,a.team_name`, [k, e.id, c.var.u.id, day])
-    if (hit) return c.json({ ok: true, ...hit })
+      update attendees x set checked_in_at=coalesce(x.checked_in_at,now()),checked_in_by=coalesce(x.checked_in_by,$3) from v join a on a.id=v.attendee_id where x.id=v.attendee_id returning a.name,a.team_name,x.email`, [k, e.id, c.var.u.id, day])
+    // nth: how many events they've been to, counting this one, so the desk can say hello properly
+    if (hit) { const { email, ...h } = hit; return c.json({ ok: true, ...h, nth: (await db.one('select count(distinct event_id)::int n from attendees where lower(email)=lower($1) and active and checked_in_at is not null', [email]))!.n }) }
     const a = await db.one('select a.name,a.active,a.event_id,(select at from visits v where v.attendee_id=a.id and v.day=$2) checked_in_at,n.status,n.team_name from attendees a join entries n on n.id=a.entry_id where a.code=$1', [k, day])
     if (!a || a.event_id !== e.id) return c.json({ ok: false, why: a ? 'This ticket is for a different event.' : 'No ticket has this code.' })
     return c.json({ ok: false, name: a.name, team_name: a.team_name, at: a.checked_in_at, why: a.checked_in_at ? 'Already checked in' : !a.active ? 'This ticket was cancelled.' : 'Still on the waiting list.' })
@@ -875,6 +848,8 @@ export function createApp(db: Db, o: Opts) {
       await q.all('delete from teams where id=$1', [id]); await log(q, u, `Deleted the ${t.name} team`, 'settings')
     }); return c.json({ ok: true })
   })
+  contentRoutes(api, db, o.site)
+  crewDay(api, db, o, door, boss)
   api.all('*', () => fail(404, 'Not found.'))
   app.route('/api', api)
   return app

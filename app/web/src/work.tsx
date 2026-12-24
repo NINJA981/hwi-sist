@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Content, Poster } from './content'
 import { A, Empty, Form, Head, Load, Panel, Ring, Sure, TeamTag, act, day0, due, plural, time, useApi, useClub, useMyTeams, useOpen, useOpts, when, type Field, type Row } from './ui'
 
 export const STATUS: Record<string, [string, number]> = { todo: ['Not started', 0], doing: ['Doing', .4], review: ['Being checked', .75], done: ['Finished', 1] }
@@ -6,7 +7,7 @@ const NEXT: Row = { todo: 'doing', doing: 'review', review: 'done', done: 'todo'
 export const Tabs = ({ items, at }: { items: [string, string][]; at: string }) => <nav className="tabs" aria-label="Section">{items.map(([h, t]) => <A key={h} href={h} ref={h == at ? e => { if (e) e.parentElement!.scrollLeft = e.offsetLeft - 60 } : undefined} aria-current={h == at ? 'page' : undefined}>{t}</A>)}</nav>
 export function Work({ sub }: { sub?: string }) {
   const c = useClub(); if (!c.can('club.view')) return <Tasks />
-  return <><Tabs at={'/app/work' + (sub ? '/' + sub : '')} items={[['/app/work', 'Tasks'], ['/app/work/calendar', 'Calendar'], ['/app/work/meetings', 'Meetings']]} />{sub == 'calendar' ? <Calendar /> : sub == 'meetings' ? <Meetings /> : <Tasks />}</>
+  return <><Tabs at={'/app/work' + (sub ? '/' + (sub == 'poster' ? 'content' : sub) : '')} items={[['/app/work', 'Tasks'], ['/app/work/calendar', 'Calendar'], ['/app/work/meetings', 'Meetings'], ['/app/work/content', 'Content Desk']]} />{sub == 'content' ? <Content /> : sub == 'poster' ? <Poster /> : sub == 'calendar' ? <Calendar /> : sub == 'meetings' ? <Meetings /> : <Tasks />}</>
 }
 const useTaskFields = (boss: boolean): Field[] => { const o = useOpts(), t = useMyTeams(); return [{ k: 'title', label: 'What needs doing?', req: true }, { k: 'notes', label: 'Details', type: 'long' }, ...(boss ? [{ k: 'assignee', label: 'Who’s on it', type: 'select', opts: o.people, half: true }, { k: 'team', label: 'Team', type: 'select', opts: t, half: true }] as Field[] : []), { k: 'due', label: 'Finish by', type: 'date', half: true }, { k: 'priority', label: 'How urgent', type: 'select', half: true, req: true, opts: [['low', 'Can wait'], ['normal', 'Normal'], ['high', 'Urgent']] }, { k: 'event_id', label: 'For an event', type: 'select', opts: o.events }] }
 export function NewTask({ close, init = {} }: { close: () => void; init?: Row }) {
@@ -34,7 +35,7 @@ function Task({ id, close }: { id: number; close: () => void }) {
       <form className="one" onSubmit={async e => { e.preventDefault(); if (msg.trim() && await act(`/tasks/${id}/comments`, 'POST', { body: msg.trim() })) setMsg('') }}><input aria-label="Comment" placeholder="Say something useful" value={msg} onChange={e => setMsg(e.target.value)} /><button className="btn line">Send</button></form>
       {t.can && <div className="acts end"><button className="btn line" onClick={() => setEdit(true)}>Edit</button><Sure ask="Delete it?" run={async () => { if (await act('/tasks/' + id, 'DELETE', undefined, 'Deleted.')) close() }}>Delete</Sure></div>}</> }}</Load></Panel>
 }
-const KIND: Row = { event: ['/app/events/', 'Event'], meeting: ['/app/work/meetings?meeting=', 'Meeting'], task: ['/app/work?task=', 'Your task'], interview: ['/app/people/recruiting?applicant=', 'Interview'] }
+const KIND: Row = { event: ['/app/events/', 'Event'], meeting: ['/app/work/meetings?meeting=', 'Meeting'], task: ['/app/work?task=', 'Your task'], interview: ['/app/people/recruiting?applicant=', 'Interview'], content: ['/app/work/content?post=', 'Post'] }
 function Calendar() {
   const [m, setM] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1) }), start = new Date(m); start.setDate(1 - (m.getDay() + 6) % 7)
   const end = new Date(start); end.setDate(end.getDate() + 42); const q = useApi(`/calendar?from=${start.toISOString()}&to=${end.toISOString()}`), days = Array.from({ length: 42 }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return d }), shift = (n: number) => setM(new Date(m.getFullYear(), m.getMonth() + n, 1)), c = useClub()

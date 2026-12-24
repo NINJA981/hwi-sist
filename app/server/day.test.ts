@@ -1,0 +1,152 @@
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { createApp } from './app.ts'
+import { type Db, type Row } from './db.ts'
+import { openLocal } from './db-local.ts'
+
+const PW = 'a'.repeat(43), jar: Record<string, string> = {}, ids: Record<string, number> = {}
+let db: Db, app: ReturnType<typeof createApp>, posted: ReturnType<typeof createApp>
+async function call(who: string | null, method: string, path: string, body?: unknown, a = app) {
+  const r = await a.request('/api' + path, { method, headers: { 'x-hwi': '1', 'content-type': 'application/json', ...(who ? { cookie: jar[who] } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) })
+  const text = await r.text(); let d: any; try { d = JSON.parse(text) } catch { d = text }
+  return { s: r.status, d, cookie: r.headers.get('set-cookie')?.split(';')[0] }
+}
+const ok = async (...a: Parameters<typeof call>) => { const r = await call(...a); assert.equal(r.s, 200, `${a[1]} ${a[2]}: ${JSON.stringify(r.d)}`); return r.d }
+const no = async (s: number, ...a: Parameters<typeof call>) => { const r = await call(...a); assert.equal(r.s, s, `${a[1]} ${a[2]}: ${JSON.stringify(r.d)}`); return r.d.error as string }
+const soon = (h: number) => new Date(Date.now() + h * 36e5).toISOString()
+const join = async (key: string, role: string, team: string | null) => { const r = await ok('pres', 'POST', '/people', { name: key, email: `${key}@example.com`, role, team, title: '' }), a = await call(null, 'POST', '/public/invite/' + r.link.split('/').pop(), { password: PW }); jar[key] = a.cookie!; ids[key] = (await ok(key, 'GET', '/me')).me.id }
+let n = 0
+/** A live event with these teams checked in. Returns the first ticket code of each. */
+async function liveEvent(teams: string[][], x: object = {}) {
+  const e = await ok('pres', 'POST', '/events', { title: 'Hack ' + ++n, summary: 's', starts_at: soon(48), place: 'Hall', capacity: 50, team: 'events', team_min: 1, team_max: 4, opens_at: soon(-1), closes_at: soon(24), checklist: false, ...x })
+  for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
+  const t: string[] = []
+  for (const l of teams) { const r = await ok(null, 'POST', `/public/events/${e.slug}/register`, { team_name: 'Team ' + l[0], people: l.map(p => ({ name: p, email: p + '@example.com' })), answers: {}, idem: randomUUID() }); t.push(r.tickets[0].code); for (const k of r.tickets) await ok('pres', 'POST', `/events/${e.id}/checkin`, { code: k.code }) }
+  await ok('pres', 'POST', `/events/${e.id}/move`, { to: 'live' }); return { e, t }
+}
+const P = { title: 'Lamp', line: 'Turns on', about: '', demo: '', repo: '', video: '', drive: '', tags: [], looking: '', contact: '', publish: true }
+
+before(async () => {
+  db = await openLocal(); const o = { site: 'http://test', setupKey: 'KEY', ip: () => String(n) }
+  app = createApp(db, o); posted = createApp(db, { ...o, send: async l => ({ sent: l.map(x => x.id), bad: [], left: 99 }) })
+  jar.pres = (await call(null, 'POST', '/public/setup', { key: 'KEY', name: 'P', email: 'pres@example.com', password: PW })).cookie!
+  await join('lead', 'lead', 'content'); await join('mem', 'member', 'design'); await join('vol', 'volunteer', 'events')
+})
+after(() => db.close())
+
+test('content: from idea to posted, with a lead’s yes in between', async () => {
+  const p = await ok('mem', 'POST', '/content', { title: 'Hello', platforms: ['instagram', 'x'] }); assert.equal(p.stage, 'idea')
+  const mv = (who: string, to: string) => call(who, 'POST', `/content/${p.id}/move`, { to })
+  assert.match((await mv('mem', 'review')).d.error, /no caption for instagram, x/)
+  assert.equal((await ok('mem', 'PATCH', '/content/' + p.id, { captions: { instagram: 'Hi', x: 'Hi' } })).stage, 'draft')
+  assert.equal((await mv('mem', 'review')).s, 200); assert.equal((await mv('mem', 'approved')).s, 403); assert.equal((await mv('lead', 'posted')).s, 409)
+  assert.ok((await ok('lead', 'GET', '/today')).waiting.some((w: Row) => w.kind == 'content' && w.id == p.id))
+  assert.match((await mv('lead', 'approved')).d.error, /Pick when/); await ok('mem', 'PATCH', '/content/' + p.id, { post_at: soon(5) })
+  assert.equal((await mv('lead', 'approved')).d.approved_by, ids.lead)
+  assert.equal((await ok('mem', 'PATCH', '/content/' + p.id, { owner: ids.mem })).stage, 'approved', 'who posts it isn’t what was approved')
+  const again = await ok('mem', 'PATCH', '/content/' + p.id, { captions: { instagram: 'Changed', x: 'Hi' } }); assert.equal(again.stage, 'review'); assert.equal(again.approved_by, null)
+  await mv('lead', 'approved'); assert.ok((await mv('mem', 'posted')).d.posted_at)
+  await no(409, 'mem', 'PATCH', '/content/' + p.id, { title: 'x' }); await ok('mem', 'PATCH', '/content/' + p.id, { links: { instagram: 'https://instagram.com/p/x' } }); assert.equal((await mv('mem', 'draft')).s, 403)
+  await no(403, 'vol', 'GET', '/content'); await no(401, null, 'GET', '/content')
+  await ok('mem', 'POST', `/content/${p.id}/talk`, { body: 'nice' }); assert.equal((await ok('lead', 'GET', `/content/${p.id}/talk`))[0].name, 'mem')
+})
+test('content: pictures are Google Drive links and nothing else', async () => {
+  for (const drive of ['https://example.com/a.png', 'http://drive.google.com/x', 'https://drive.google.com.evil.com/x', 'data:image/png;base64,AAAA']) await no(400, 'mem', 'POST', '/content', { title: 'x', drive })
+  await ok('mem', 'DELETE', '/content/' + (await ok('mem', 'POST', '/content', { title: 'x', drive: 'https://drive.google.com/file/d/abc/view' })).id)
+  await no(403, 'mem', 'DELETE', '/content/' + (await ok('lead', 'POST', '/content', { title: 'y' })).id)
+})
+test('content: approving an event plans its posts, and they follow it when it moves', async () => {
+  const e = await ok('pres', 'POST', '/events', { title: 'Planned', summary: 's', starts_at: '2099-05-20T12:30:00Z', ends_at: '2099-05-21T12:30:00Z', place: 'Hall', capacity: 5, team: 'events', checklist: false })
+  const mine = async () => (await ok('mem', 'GET', '/content')).list.filter((p: Row) => p.event_id == e.id)
+  assert.equal((await mine()).length, 0); for (const to of ['proposed', 'approved']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
+  let l = await mine(); assert.equal(l.length, 8); const by = (t: string) => l.find((p: Row) => p.title == t)
+  assert.equal(new Date(by('It’s tomorrow').post_at).toISOString(), '2099-05-19T12:30:00.000Z', '6 pm in India the day before'); assert.equal(new Date(by('The winners').post_at).toISOString(), '2099-05-22T06:30:00.000Z', 'counted from the end')
+  await ok('mem', 'PATCH', '/content/' + by('Announce it').id, { post_at: '2099-05-01T10:00:00Z' })
+  await ok('pres', 'PATCH', '/events/' + e.id, { starts_at: '2099-06-20T12:30:00Z', ends_at: '2099-06-21T12:30:00Z' }); l = await mine()
+  assert.equal(new Date(by('It’s tomorrow').post_at).toISOString(), '2099-06-19T12:30:00.000Z'); assert.equal(new Date(by('Announce it').post_at).toISOString(), '2099-05-01T10:00:00.000Z', 'a date picked by hand stays')
+  assert.equal((await ok('pres', 'POST', `/events/${e.id}/content-plan`)).added, 0, 'never twice'); await no(403, 'mem', 'POST', `/events/${e.id}/content-plan`)
+  assert.equal((await ok('mem', 'GET', '/content')).fill.find((f: Row) => f.id == e.id).link, 'http://test/e/' + e.slug)
+  await ok('pres', 'POST', `/events/${e.id}/move`, { to: 'cancelled' }); assert.equal((await mine()).length, 0); await ok('pres', 'DELETE', '/events/' + e.id)
+})
+test('live: the screen shows the day, and only the crew can change it', async () => {
+  const { e, t } = await liveEvent([['asha', 'ben']]), b = `/events/${e.id}/live`
+  await no(403, 'vol', 'PATCH', b, { scene: 'clock' }); await ok('pres', 'PUT', `/events/${e.id}/crew`, [{ user_id: ids.vol, job: 'Desk' }])
+  await no(400, 'vol', 'PATCH', b, { agenda: [{ title: 'Bad', place: '', starts_at: soon(2), ends_at: soon(1) }] })
+  await ok('vol', 'PATCH', b, { agenda: [{ title: 'Lunch', place: 'Mess', starts_at: soon(2), ends_at: soon(3) }, { title: 'Build', place: '', starts_at: soon(-1), ends_at: soon(1) }, { title: 'Doors', place: '', starts_at: soon(-3), ends_at: soon(-2) }], wifi: { name: 'HWI', pass: 'secret-pass' } })
+  const at = async () => (await ok(null, 'GET', '/public/live/' + e.slug)).agenda.map((s: Row) => [s.title, Math.round((+new Date(s.starts_at) - Date.now()) / 6e4), Math.round((+new Date(s.ends_at) - Date.now()) / 6e4)])
+  assert.deepEqual(await at(), [['Doors', -180, -120], ['Build', -60, 60], ['Lunch', 120, 180]]); await ok('vol', 'POST', b + '/shift', { mins: 15 })
+  assert.deepEqual(await at(), [['Doors', -180, -120], ['Build', -60, 75], ['Lunch', 135, 195]], 'what’s over stays, what’s on ends later, the rest moves')
+  await ok('vol', 'POST', b + '/notice', { text: 'Food is here' }); const s = await call(null, 'GET', '/public/live/' + e.slug); assert.equal(s.d.notices[0].text, 'Food is here'); assert.equal(s.d.arrived, 2)
+  assert.ok(!JSON.stringify(s.d).includes('secret-pass'), 'the Wi-Fi password is never public'); assert.equal((await ok(null, 'GET', `/public/ticket/${t[0]}/day`)).wifi.pass, 'secret-pass')
+  await ok('vol', 'DELETE', `${b}/notice/${s.d.notices[0].id}`); assert.equal((await ok(null, 'GET', '/public/live/' + e.slug)).notices.length, 0)
+  await no(409, 'vol', 'POST', b + '/demo', { do: 'start' }); await no(409, 'vol', 'POST', b + '/demo', { do: 'next' })
+})
+test('help: one open request a person, and they see who’s coming', async () => {
+  const { e, t } = await liveEvent([['cara']]), h = `/public/ticket/${t[0]}/help`, ask = { topic: 'Tech help', body: 'Laptop won’t start', place: 'Table 4' }
+  await ok(null, 'POST', h, ask); assert.match(await no(409, null, 'POST', h, ask), /already asked/)
+  const d = (await ok('pres', 'GET', `/events/${e.id}/door`)).desk[0]; assert.equal(d.by_name, 'cara'); assert.equal(d.body, 'Tech help: Laptop won’t start')
+  await ok('pres', 'POST', `/events/${e.id}/desk/${d.id}/take`); assert.equal((await ok(null, 'GET', `/public/ticket/${t[0]}/day`)).asks[0].helper, 'P')
+  await ok(null, 'POST', `${h}/${d.id}/close`); await ok(null, 'POST', h, ask)
+  const other = await liveEvent([['dev']]); await no(404, null, 'POST', `/public/ticket/${other.t[0]}/help/${d.id}/close`)
+})
+test('projects: handed in from a ticket, locked on time, public only with both yeses', async () => {
+  const { e, t } = await liveEvent([['eli', 'fay'], ['gus']]), put = `/public/ticket/${t[0]}/project`, open = { submits: true, submit_by: soon(1) }
+  assert.match(await no(409, null, 'PUT', put, P), /aren’t open/); await ok('pres', 'PATCH', `/events/${e.id}/live`, open)
+  await no(400, null, 'PUT', put, { ...P, demo: 'javascript:alert(1)' }); await no(400, null, 'PUT', put, { ...P, drive: 'https://example.com/x' })
+  await ok(null, 'PUT', put, P); await ok(null, 'PUT', put, { ...P, title: 'Lamp 2' }); await ok(null, 'PUT', `/public/ticket/${t[1]}/project`, { ...P, title: 'Private', publish: false })
+  await ok('pres', 'PATCH', `/events/${e.id}/live`, { submit_by: soon(-.01) }); assert.match(await no(409, null, 'PUT', put, P), /Time’s up/)
+  const all = async () => (await ok(null, 'GET', '/public/projects')).filter((p: Row) => p.slug == e.slug).map((p: Row) => p.title); assert.deepEqual(await all(), [])
+  assert.equal((await ok('pres', 'POST', `/events/${e.id}/projects/show`)).shown, 1); assert.deepEqual(await all(), ['Lamp 2'])
+  const j = await ok('pres', 'GET', `/events/${e.id}/judging`), priv = j.projects.find((p: Row) => p.title == 'Private'); await no(409, 'pres', 'PATCH', `/events/${e.id}/projects/${priv.id}`, { shown: true }); await no(403, 'mem', 'GET', `/events/${e.id}/judging`)
+  await ok('pres', 'POST', `/events/${e.id}/live/demo`, { do: 'start', secs: 60 }); let s = await ok(null, 'GET', '/public/live/' + e.slug); assert.equal(s.scene, 'demos'); assert.equal(s.demo.up.length, 2); assert.equal(s.demo.left, 1)
+  await ok('pres', 'POST', `/events/${e.id}/live/demo`, { do: 'next' }); await ok('pres', 'POST', `/events/${e.id}/live/demo`, { do: 'next' }); s = await ok(null, 'GET', '/public/live/' + e.slug); assert.equal(s.demo, null); assert.equal(s.scene, 'auto')
+})
+test('judging: private links, weighted scores, and winners nobody sees early', async () => {
+  const { e, t } = await liveEvent([['hal', 'ivy'], ['jon'], ['kim']]), b = `/events/${e.id}`
+  assert.equal((await ok('pres', 'POST', b + '/projects/fill')).added, 3); assert.equal((await ok('pres', 'POST', b + '/projects/fill')).added, 0)
+  await ok('pres', 'PATCH', b + '/judging', { criteria: [{ name: 'Works', weight: 3 }, { name: 'Idea', weight: 1 }] })
+  for (const name of ['J1', 'J2']) await ok('pres', 'POST', b + '/judges', { name }); let g = await ok('pres', 'GET', b + '/judging')
+  const [k1, k2] = g.judges.map((j: Row) => j.code), id = (x: string) => g.projects.find((p: Row) => p.title == 'Team ' + x).id, score = (k: string, x: string, scores: number[], skip = false) => call(null, 'PUT', `/public/judge/${k}/${id(x)}`, { scores, note: 'n', skip })
+  assert.equal((await score(k1, 'hal', [10, 10])).s, 409, 'closed'); await ok('pres', 'PATCH', b + '/judging', { open: true })
+  assert.equal((await score(k1, 'hal', [10])).s, 400); assert.equal((await score(k1, 'hal', [11, 1])).s, 400); assert.equal((await score('NOPE', 'hal', [5, 5])).s, 404)
+  await score(k1, 'hal', [10, 2]); await score(k2, 'hal', [], true); await score(k1, 'jon', [2, 10]); await score(k2, 'jon', [4, 4]); await score(k1, 'kim', [5, 5]); g = await ok('pres', 'GET', b + '/judging')
+  assert.deepEqual(g.projects.map((p: Row) => [p.title, p.score]), [['Team hal', 80], ['Team kim', 50], ['Team jon', 40]], 'weights count, and a skipped team isn’t a zero')
+  assert.deepEqual((await ok(null, 'GET', '/public/judge/' + k2)).list.find((p: Row) => p.title == 'Team hal').skip, true)
+  const other = await liveEvent([['lou']]); await ok('pres', 'POST', `/events/${other.e.id}/projects/fill`); const theirs = (await ok('pres', 'GET', `/events/${other.e.id}/judging`)).projects[0].id
+  await no(404, null, 'PUT', `/public/judge/${k1}/${theirs}`, { scores: [5, 5], note: '', skip: false })
+  await no(409, 'pres', 'PATCH', b + '/judging', { criteria: [{ name: 'New', weight: 1 }] })
+  const list = [{ project_id: id('hal'), award: 'First prize' }, { project_id: id('kim'), award: 'Second prize' }]
+  assert.equal((await ok('pres', 'POST', b + '/awards', { list, certificates: true })).issued, 3); assert.equal((await ok('pres', 'POST', b + '/awards', { list, certificates: true })).issued, 0, 'never twice')
+  await ok('pres', 'PUT', b + '/crew', [{ user_id: ids.vol, job: '' }]); await no(403, 'vol', 'POST', b + '/reveal', { n: 2 })
+  const seen = async () => (await ok(null, 'GET', '/public/live/' + e.slug)).winners.map((w: Row) => w.award)
+  assert.deepEqual(await seen(), []); for (const p of ['/events/' + e.id, b + '/live']) assert.ok(!JSON.stringify((await ok('vol', 'GET', p))).includes('First prize'), 'crew can’t see the result early either')
+  assert.equal((await ok(null, 'GET', '/public/ticket/' + t[0])).certificate, null, 'a winner’s own ticket doesn’t give it away')
+  await db.all('update projects set publish=true,shown=true,title=$2 where id=$1', [id('hal'), 'Zebra']); const order = async () => (await ok(null, 'GET', '/public/projects')).filter((p: Row) => p.slug == e.slug).map((p: Row) => p.title), jon = id('jon')
+  await db.all('update projects set publish=true,shown=true where id=$1', [jon]); assert.deepEqual(await order(), ['Team jon', 'Zebra'], 'nor does the order of the showcase')
+  await ok('pres', 'POST', b + '/reveal', { n: 1 }); assert.deepEqual(await seen(), ['Second prize']); await ok('pres', 'POST', b + '/reveal', { n: 2 }); assert.deepEqual(await seen(), ['First prize', 'Second prize']); assert.deepEqual(await order(), ['Zebra', 'Team jon'])
+  await ok('pres', 'POST', b + '/move', { to: 'done' }); const a = await ok(null, 'GET', `/public/events/${e.slug}/after`); assert.equal(a.came, 4); assert.equal(a.teams, 3); assert.equal(a.winners[0].team_name, 'Team hal')
+  assert.ok((await ok(null, 'GET', '/public/past')).some((x: Row) => x.slug == e.slug && x.came == 4 && x.projects == 3))
+  assert.ok((await ok(null, 'GET', '/public/ticket/' + t[0])).certificate)
+  const notes = async () => (await ok('pres', 'GET', b + '/certificates')).list.filter((x: Row) => x.kind == 'winner').map((x: Row) => x.note).sort(), jons = (await db.all(`select 1 from attendees where event_id=$1 and entry_id=(select entry_id from projects where id=$2) and checked_in_at is not null`, [e.id, id('jon')])).length
+  await ok('pres', 'POST', b + '/awards', { list: [{ project_id: id('kim'), award: 'First prize' }], certificates: false }); assert.deepEqual(await notes(), ['First prize'], 'a corrected result corrects the certificates')
+  assert.equal((await ok('pres', 'POST', b + '/awards', { list: [...list, { project_id: id('jon'), award: 'Third prize' }], certificates: true })).issued, 2 + jons, 'a team that’s back gets its certificates back'); assert.deepEqual(await notes(), ['First prize', 'First prize', 'Second prize', ...Array(jons).fill('Third prize')])
+  await ok('pres', 'DELETE', b); assert.equal((await call(null, 'GET', '/public/judge/' + k1)).s, 404, 'it all goes with the event')
+})
+test('finding a team: no email is ever shown, and a card needs its link opened first', async () => {
+  const { e } = await liveEvent([]); await ok('pres', 'POST', `/events/${e.id}/move`, { to: 'open' }); const url = `/public/events/${e.slug}/seekers`, me = { kind: 'person', name: 'Mia', email: 'mia@example.com', skills: ['Design'], needs: ['Backend'], about: 'First hackathon' }
+  const r = await ok(null, 'POST', url, me, posted); assert.deepEqual(r, { ok: false, code: null }, 'with email on, the link only goes to the address'); assert.deepEqual(await ok(null, 'GET', url), []); await no(409, null, 'POST', url, me)
+  const k = (await db.one(`select code from seekers where email='mia@example.com'`))!.code; await ok(null, 'PATCH', '/public/seek/' + k, { ok: true }); const l = await ok(null, 'GET', url); assert.equal(l.length, 1); assert.ok(!JSON.stringify(l).includes('mia@'))
+  await no(400, null, 'POST', `/public/seekers/${l[0].id}/hello`, { name: 'Z', email: 'z@example.com', message: 'see https://bad.example' })
+  await ok(null, 'POST', `/public/seekers/${l[0].id}/hello`, { name: 'Zed', email: 'zed@example.com', message: 'Join us?' }); const m = await db.one(`select * from outbox where email='mia@example.com' order by id desc limit 1`); assert.match(m!.body, /Join us\?[^]*zed@example.com/)
+  await ok(null, 'PATCH', '/public/seek/' + k, { ok: false }); await no(404, null, 'POST', `/public/seekers/${l[0].id}/hello`, { name: 'Z', email: 'z@example.com', message: 'hi' })
+  await ok(null, 'DELETE', '/public/seek/' + k); await no(404, null, 'GET', '/public/seek/' + k)
+})
+test('my HWI: the link goes to the email only, and shows only that person', async () => {
+  const { e } = await liveEvent([['nia', 'oli']]), known = await ok(null, 'POST', '/public/my', { email: 'nia@example.com' }), un = await ok(null, 'POST', '/public/my', { email: 'nobody@example.com' }); assert.deepEqual(known, un, 'it never says whether an email is known')
+  assert.equal((await db.one(`select count(*)::int n from outbox where email='nobody@example.com'`))!.n, 0); const link = (await db.one(`select body from outbox where email='nia@example.com' order by id desc limit 1`))!.body.match(/\/my\/(\S+)/)[1]
+  const d = await ok(null, 'GET', '/public/my/' + link); assert.equal(d.went.length, 1); assert.equal(d.went[0].title, e.title); assert.equal(d.went[0].came, true); assert.equal(d.went[0].mates, 1); assert.ok(!JSON.stringify(d).includes('oli'))
+  await no(404, null, 'GET', '/public/my/wrong'); await ok(null, 'POST', '/public/my', { email: 'nia@example.com' }); assert.equal((await db.one(`select count(*)::int n from passes where email='nia@example.com'`))!.n, 1, 'asking again right away sends nothing')
+  const two = await ok('pres', 'POST', '/events', { title: 'Second', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
+  const tk = (await ok(null, 'POST', `/public/events/${two.slug}/register`, { team_name: '', people: [{ name: 'nia', email: 'nia@example.com' }], answers: {}, idem: randomUUID() })).tickets[0].code; const hit = await ok('pres', 'POST', `/events/${two.id}/checkin`, { code: tk }); assert.equal(hit.nth, 2); assert.equal(hit.email, undefined)
+})

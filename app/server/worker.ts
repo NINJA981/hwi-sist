@@ -9,7 +9,7 @@ const build = (env: Env) => {
   // Cloudflare sets cf-connecting-ip itself, so a visitor can't fake it.
   const a = createApp(db, { site: env.SITE_URL, setupKey: env.SETUP_KEY ?? '', send: sender(env), ip: c => c.req.header('cf-connecting-ip') ?? '?', turnstile: env.TURNSTILE_SITE && env.TURNSTILE_SECRET ? { site: env.TURNSTILE_SITE, secret: env.TURNSTILE_SECRET } : undefined })
   a.use('*', headers)
-  a.get('*', async c => { const r = await env.ASSETS.fetch(new URL('/shell', c.req.url)); c.header('X-Robots-Tag', /^\/(app|t|verify)\b/.test(c.req.path) ? 'noindex' : 'all'); return c.html(await shell(db, await r.text(), c.req.path, env.SITE_URL), /^\/(app|e|t|apply|verify)(\/|$)/.test(c.req.path) ? 200 : 404) })
+  a.get('*', async c => { const r = await env.ASSETS.fetch(new URL('/shell', c.req.url)); c.header('X-Robots-Tag', /^\/(app|t|verify|live|judge|find|my)\b/.test(c.req.path) ? 'noindex' : 'all'); return c.html(await shell(db, await r.text(), c.req.path, env.SITE_URL), /^\/(app|e|t|apply|verify|live|projects|judge|find|my)(\/|$)/.test(c.req.path) ? 200 : 404) })
   return a
 }
 type Ctx = { waitUntil: (p: Promise<unknown>) => void }
