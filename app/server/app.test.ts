@@ -331,3 +331,19 @@ test('certificates: winners and crew by hand, a design per event, emailed once',
   assert.equal((await call('pres', 'POST', `/events/${e.id}/certificates/mail`)).d.mailed, 0, 'not twice')
   assert.equal((await call('mem', 'PUT', `/events/${e.id}/cert`, { design: {} })).s, 403)
 })
+
+test('certificates: things placed by hand are kept, and checking one gives the public address', async () => {
+  const e = (await call('pres', 'POST', '/events', { title: 'Placed', team: null, checklist: false })).d, put = (layout: unknown) => call('pres', 'PUT', `/events/${e.id}/cert`, { design: { layout } })
+  await db.all(`update events set status='done' where id=$1`, [e.id])
+  const x = (await call('pres', 'POST', `/events/${e.id}/certificates/one`, { kind: 'guest', name: 'G', note: 'a speaker' })).d
+  const layout = { landscape: { at: { name: { x: 12.5, y: 40, w: 60, z: 1.4, align: 'left', color: '#ff0000' }, qr: { x: 80, y: 70, w: 12 } }, extra: [{ x: 5, y: 5, w: 20, text: 'With {club}', image: '' }] } }
+  assert.equal((await put(layout)).s, 200)
+  const v = (await call(null, 'GET', '/public/verify/' + x.code)).d
+  assert.deepEqual(v.design.layout, layout); assert.match(v.site, /^http/)
+  assert.equal((await call('pres', 'GET', `/events/${e.id}/certificates`)).d.event.site, v.site, 'printed codes use the same address')
+  assert.equal((await call(null, 'GET', '/public/verify/' + encodeURIComponent(` ${x.code.slice(0, 5).toLowerCase()}-${x.code.slice(5)} `))).d.name, 'G', 'typed by hand')
+  const no = await call(null, 'GET', '/public/verify/NOPE'); assert.equal(no.s, 404); assert.match(no.d.error, /No certificate/)
+  assert.equal((await put({ landscape: { at: { name: { x: 400, y: 0, w: 10 } }, extra: [] } })).s, 400, 'off the page')
+  assert.equal((await put({ landscape: { at: { other: { x: 1, y: 0, w: 10 } }, extra: [] } })).s, 400)
+  assert.equal((await put({ landscape: { at: {}, extra: [{ x: 1, y: 1, w: 10, text: '', image: 'javascript:alert(1)' }] } })).s, 400)
+})

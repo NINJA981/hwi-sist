@@ -38,11 +38,19 @@ const Img = z.union([z.literal(''), z.string().regex(/^\/api\/public\/image\/[A-
 const Hex = z.string().regex(/^#[0-9a-f]{6}$/i, 'Pick a colour.')
 const KINDS = ['participant', 'winner', 'crew', 'guest'] as const
 const CertText = z.strictObject({ heading: S(80), body: S(400) })
+/** Where one thing sits on the page: x, y and w are percentages of the paper, z is its size next to normal. */
+const Spot = z.strictObject({ x: z.number().min(0).max(100), y: z.number().min(0).max(100), w: z.number().min(2).max(100), z: z.number().min(.3).max(4).optional(), align: z.enum(['left', 'center', 'right']).optional(), color: z.union([z.literal(''), Hex]).optional(), hide: z.boolean().optional() })
+const Arranged = z.strictObject({
+  at: z.partialRecord(z.enum(['logo', 'org', 'heading', 'intro', 'name', 'body', 'sign0', 'sign1', 'sign2', 'footer', 'link', 'qr']), Spot),
+  extra: z.array(Spot.extend({ text: S(300), image: Img })).max(10),
+})
 const CertDesign = z.strictObject({
   style: z.enum(['classic', 'modern', 'bold', 'minimal']), size: z.enum(['landscape', 'portrait']), font: z.enum(['serif', 'sans', 'display']),
   paper: Hex, ink: Hex, accent: Hex, background: Img, logo: Img, org: S(80), intro: S(80), qr: z.boolean(), footer: S(200),
   texts: z.strictObject(Object.fromEntries(KINDS.map(k => [k, CertText])) as Record<typeof KINDS[number], typeof CertText>).partial(),
   signs: z.array(z.strictObject({ name: S(80), title: S(80), image: Img })).max(3),
+  // things placed by hand, kept apart for wide and tall paper; without it the style arranges the page
+  layout: z.strictObject({ landscape: Arranged, portrait: Arranged }).partial(),
 }).partial()
 /** The design a certificate of this event gets: the club's, with whatever the event changed on top. */
 const designFor = (club: Row, ev: Row) => ({ ...club, ...ev, texts: { ...club?.texts, ...ev?.texts } })
@@ -291,8 +299,8 @@ export function createApp(db: Db, o: Opts) {
   })
   pub.get('/verify/:k', async c => {
     await slow(c, 'vf', 120)
-    const { cert, ...x } = need(await db.one('select x.code,x.name,x.kind,x.note,x.issued_at,x.revoked,e.title,e.starts_at,e.ends_at,e.days,e.place,e.cert from certificates x join events e on e.id=x.event_id where x.code=$1', [c.req.param('k').toUpperCase()]), 'That certificate')
-    return c.json({ ...x, design: designFor(await setting('certificate'), cert) })
+    const { cert, ...x } = (await db.one('select x.code,x.name,x.kind,x.note,x.issued_at,x.revoked,e.title,e.starts_at,e.ends_at,e.days,e.place,e.cert from certificates x join events e on e.id=x.event_id where x.code=$1', [c.req.param('k').toUpperCase().replace(/[\s-]/g, '')])) ?? fail(404, 'No certificate has this code. Check each letter and number against the paper.')
+    return c.json({ ...x, site: o.site, design: designFor(await setting('certificate'), cert) })
   })
   pub.get('/image/:v', async c => { const p = need(await db.one('select data,type from images where v=$1', [c.req.param('v')]), 'That picture'); return c.body(Uint8Array.from(atob(p.data), x => x.charCodeAt(0)), 200, { 'Content-Type': p.type, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=31536000, immutable' }) })
   pub.get('/apply', async c => c.json({ open: await setting('recruiting'), form: await setting('form'), teams: await db.all('select id,name from teams where active order by pos') }))
@@ -637,7 +645,7 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ issued: n })
   })
   // every certificate of the event with its design, to print them all at once
-  api.get('/events/:id/certificates', async c => { const e = await certEvent(c); return c.json({ design: designFor(await setting('certificate'), e.cert), event: { title: e.title, starts_at: e.starts_at, ends_at: e.ends_at, days: e.days, place: e.place }, list: await db.all(`select code,name,kind,note,issued_at from certificates where event_id=$1 and not revoked order by kind<>'winner',kind,name`, [e.id]) }) })
+  api.get('/events/:id/certificates', async c => { const e = await certEvent(c); return c.json({ design: designFor(await setting('certificate'), e.cert), event: { title: e.title, starts_at: e.starts_at, ends_at: e.ends_at, days: e.days, place: e.place, site: o.site }, list: await db.all(`select code,name,kind,note,issued_at from certificates where event_id=$1 and not revoked order by kind<>'winner',kind,name`, [e.id]) }) })
   api.put('/events/:id/cert', async c => { const e = await certEvent(c), b = await body(c, z.strictObject({ design: CertDesign })); await db.all('update events set cert=$2 where id=$1', [e.id, JSON.stringify(b.design)]); await log(db, c.var.u, `Changed the certificate design for “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   // email each certificate that has an address and hasn't been sent yet
   api.post('/events/:id/certificates/mail', async c => {

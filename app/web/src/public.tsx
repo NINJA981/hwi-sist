@@ -1,15 +1,15 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import QRCode from 'qrcode'
 import { useHuman } from './human'
-import { CertView, PaperSize } from './cert'
+import { CertView, PaperSize, kindName } from './cert'
 import { first, inDays, longest } from './hello'
-import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, plural, time, toast, useApi, when, type Field, type Row } from './ui'
+import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Field, type Row } from './ui'
 
 const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
 const T = ({ t }: { t: string }) => { useEffect(() => { document.title = t + ' · HWI SIST' }, [t]); return null }
 export function Public({ path }: { path: string[] }) {
   const [a, b] = path
-  return <Frame>{a == 'e' ? b ? <Event slug={b} /> : <Events /> : a == 't' && b ? <Ticket code={b} /> : a == 'apply' ? <Apply /> : a == 'verify' && b ? <Verify code={b} /> : <h1>There’s nothing at this address.</h1>}</Frame>
+  return <Frame>{a == 'e' ? b ? <Event slug={b} /> : <Events /> : a == 't' && b ? <Ticket code={b} /> : a == 'apply' ? <Apply /> : a == 'verify' ? b ? <Verify key={b} code={b} /> : <Check /> : <h1>There’s nothing at this address.</h1>}</Frame>
 }
 const KIND: Row = { long: 'long', choice: 'select', email: 'email', phone: 'tel', date: 'date', url: 'url', yes: 'check' }
 const ask = (qs: Row[]): Field[] => qs.filter(q => q.type != 'note').map(q => ({ k: q.label, label: q.label, req: q.required && q.type != 'yes', hint: q.hint, type: KIND[q.type] ?? 'text', opts: q.type == 'choice' ? [...(q.required ? [] : [[null, 'Skip'] as [any, string]]), ...q.options.map((o: string) => [o, o])] : undefined }))
@@ -94,7 +94,16 @@ function Apply() {
   return <Load q={q}>{s => <><T t="Join" />{ok ? <><h1>Got it.</h1><p className="lead">Someone will read it properly. We’ll write to you either way.</p></> : !s.open ? <><h1>We’re not taking applications right now.</h1><p className="lead">You don’t need to be in the crew to come to our events.</p><A className="btn" href="/e">See events</A></> : <><h1>Help build the thing.</h1><p className="lead">You don’t have to code. You do have to turn up.</p><section className="card"><Form go="Send it" before={<><p className="hint">Only the crew reading applications sees this. <a href="/privacy">What we keep, and how to remove it</a>.</p>{hu.box}</>} fields={[{ k: 'name', label: 'Name', req: true, half: true, auto: 'name' }, { k: 'email', label: 'Email', type: 'email', req: true, half: true, auto: 'email' }, { k: 'year', label: 'Year', type: 'select', req: true, half: true, opts: ['1st year', '2nd year', '3rd year', '4th year', 'Other'].map(x => [x, x]) }, { k: 'course', label: 'Course', req: true, half: true }, { k: 'first_team', label: 'First choice', type: 'select', req: true, half: true, opts: s.teams.map((t: Row) => [t.id, t.name]) }, { k: 'second_team', label: 'Second choice', type: 'select', half: true, opts: [[null, 'None'], ...s.teams.map((t: Row) => [t.id, t.name] as [any, string])] }, ...ask(s.form).map(f => ({ ...f, k: 'q:' + f.k })), { k: 'consent', label: 'The crew choosing new members can read this and keep it for this recruitment.', type: 'check' }]}
     save={async v => { const answers: Row = {}, b: Row = {}; for (const [k, x] of Object.entries(v)) if (k.startsWith('q:')) answers[k.slice(2)] = x === true ? 'Yes' : x === false ? '' : x ?? ''; else b[k] = x; try { await api('/public/apply', 'POST', { ...b, answers }, hu.head()); setOk(true); scrollTo(0, 0) } catch (e: any) { toast(e.message, true); hu.again() } }} /></section></>}</>}</Load>
 }
+/** For someone holding a certificate whose QR code they can't scan. */
+const TypeCode = () => <Form go="Check it" fields={[{ k: 'code', label: 'Code on the certificate', req: true, hint: 'The 10 letters and numbers at the end of the web address.' }]} save={v => { const k = v.code.trim().replace(/^.*\/verify\//i, '').replace(/[^a-z0-9]/gi, '').toUpperCase(); if (k) go('/verify/' + k) }} />
+const Check = () => <><T t="Check a certificate" /><h1>Is it real?</h1><p className="lead">Scan the QR code on the certificate, or type its code here.</p><section className="card"><TypeCode /></section></>
+/** What a scanned QR code opens: first the answer, then the details to compare with the paper, then the certificate itself. */
 function Verify({ code }: { code: string }) {
-  const q = useApi('/public/verify/' + encodeURIComponent(code))
-  return <Load q={q}>{x => <><T t="Certificate" />{x.revoked ? <><h1>This certificate was withdrawn.</h1><p className="lead">It’s no longer valid.</p></> : <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
+  const sample = code.toUpperCase() == 'SAMPLE', q = useApi(sample ? null : '/public/verify/' + encodeURIComponent(code))
+  if (sample) return <><T t="Sample certificate" /><section className="proof meh"><h1>The QR code works.</h1><p>This one is from the certificate designer. Each issued certificate gets its own code.</p></section></>
+  if (q.error && !q.data) return <><T t="Certificate not confirmed" /><section className="proof bad" role="alert"><h1>We can’t confirm this certificate.</h1><p>{q.error}</p><TypeCode /></section></>
+  return <Load q={q}>{x => <><T t={x.revoked ? 'Withdrawn certificate' : 'Certificate'} />
+    <section className={'proof noprint' + (x.revoked ? ' bad' : '')}><h1>{x.revoked ? 'This certificate was withdrawn.' : 'This certificate is real.'}</h1><p>{x.revoked ? 'HWI SIST issued it, then took it back. It’s no longer valid.' : 'HWI SIST issued it. Check that these details match the one you were given.'}</p>
+      <dl className="facts"><dt>Name</dt><dd>{x.name}</dd><dt>For</dt><dd>{x.title}</dd><dt>As</dt><dd>{kindName(x.kind)}{x.note && x.kind != 'participant' ? ', ' + x.note : ''}</dd><dt>Issued</dt><dd>{date(x.issued_at)}</dd><dt>Code</dt><dd>{x.code}</dd></dl></section>
+    {!x.revoked && <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
 }
