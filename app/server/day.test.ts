@@ -2,6 +2,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createApp } from './app.ts'
+import { hurried } from './auth.ts'
 import { type Db, type Row } from './db.ts'
 import { openLocal } from './db-local.ts'
 
@@ -185,4 +186,20 @@ test('counters: one each across two phones, the last one goes once, and only for
   assert.deepEqual((await ok('pres', 'GET', b + '/report')).items.map((x: Row) => [x.name, x.given, x.people]), [['Dinner', 3, 2], ['T-shirt', 1, 1]])
   const n = await ok('pres', 'POST', b + '/copy'); assert.deepEqual((await ok('pres', 'GET', `/events/${n.id}/counters`)).list.map((x: Row) => [x.name, x.given]), [['Dinner', 0], ['T-shirt', 0]])
   await ok('pres', 'POST', b + '/move', { to: 'done' }); await no(409, 'vol', 'POST', G, { code: bob }); await ok('pres', 'DELETE', b); assert.equal((await db.all('select 1 from items where event_id=$1', [e.id])).length, 0)
+})
+
+test('screens that refresh all day ask the database for little, and stay right', async () => {
+  const { e, t } = await liveEvent([['ann', 'bob'], ['cat']]), b = '/events/' + e.id
+  const count = async (who: string | null, path: string) => { let n = 0; const { one, all } = db; db.one = ((...a: [string]) => (n++, one(...a))) as typeof one; db.all = ((...a: [string]) => (n++, all(...a))) as typeof all; try { const r = await call(who, 'GET', path); assert.equal(r.s, 200, JSON.stringify(r.d)); return { n, d: r.d } } finally { db.one = one; db.all = all } }
+  const code = t[0]
+  assert.equal((await count(null, `/public/ticket/${code}/day`)).n, 1); assert.equal((await count(null, '/public/live/' + e.slug)).n, 1)
+  for (const p of ['/door?q=', '/counters?item=&q=', '/live']) assert.ok((await count('pres', b + p)).n <= 3, p)
+  // nothing is remembered between two looks, so a change shows the next time anyone asks
+  const before = (await count('pres', b + '/door?q=')).d.desk.length; assert.equal((await call('pres', 'POST', b + '/desk', { kind: 'help', body: 'Cable', place: 'Row 2' })).s, 200)
+  const now = (await count('pres', b + '/door?q=')).d.desk; assert.equal(now.length, before + 1); assert.match(now[0].created_at, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/)
+  assert.equal((await call(null, 'GET', '/public/ticket/NOPE/day')).s, 404)
+})
+test('the light counter for refreshing screens still stops a flood', () => {
+  const k = 'x' + Math.random(), t = Date.now(); for (let i = 0; i < 3; i++) assert.equal(hurried(k, 3, t), false)
+  assert.equal(hurried(k, 3, t), true); assert.equal(hurried(k + 'other', 3, t), false); assert.equal(hurried(k, 3, t + 61e3), false)
 })

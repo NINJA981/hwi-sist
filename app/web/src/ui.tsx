@@ -1,10 +1,19 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 export type Row = Record<string, any>
 
 // ---------- address bar
 const subs = new Set<() => void>()
 addEventListener('popstate', () => subs.forEach(f => f()))
-export const go = (to: string, replace = false) => { history[replace ? 'replaceState' : 'pushState'](null, '', to); subs.forEach(f => f()); if (!replace && !to.includes('?')) scrollTo(0, 0) }
+/** Hold a page change until the new page has its content, for at most ms, so people never watch it assemble. */
+const drawn = (ms: number) => new Promise<void>(ok => { const end = performance.now() + ms, look = () => { if (!document.querySelector('main .wait') || performance.now() > end) ok(); else setTimeout(look, 16) }; setTimeout(look) })
+/** Pages flow into each other where the browser can do it (the title of an event travels from the list to its page), and simply change where it can't. */
+export const go = (to: string, replace = false) => {
+  const page = !replace && new URL(to, location.href).pathname != location.pathname, turn = () => { subs.forEach(f => f()); if (!replace && !to.includes('?')) scrollTo(0, 0) }
+  history[replace ? 'replaceState' : 'pushState'](null, '', to)
+  if (!page || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return turn()
+  const v = document.startViewTransition(async () => { flushSync(turn); await drawn(300) }); v.ready.catch(() => {}); v.finished.catch(() => {})
+}
 export const usePath = () => new URL(useSyncExternalStore(f => (subs.add(f), () => { subs.delete(f) }), () => location.href))
 export const A = (p: ComponentProps<"a"> & { href: string }) => <a {...p} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); p.onClick?.(e); go(p.href) }} />
 export const useOpen = (key: string): [number | null, (id: number | null) => void] => { const u = usePath(), v = Number(u.searchParams.get(key)); return [v || null, id => go(u.pathname + (id ? `?${key}=${id}` : ''), true)] }
@@ -24,10 +33,12 @@ export function useApi<T = any>(path: string | null, every = 0) {
   const v = useSyncExternalStore(f => (vs.add(f), () => { vs.delete(f) }), () => version)
   const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path })
   useEffect(() => {
-    if (!path) return; let on = true
-    const load = () => api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message }))
+    if (!path) return; let on = true, at = 0
+    const load = () => { at = Date.now(); api<T>(path).then(data => on && set({ path, data }), e => on && set(o => o.path == path && o.data ? o : { path, error: e.message })) }
     load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
-    return () => { on = false; clearInterval(t) }
+    // nothing is asked while the page is hidden, so catch up as soon as someone looks again
+    const back = () => { if (every && !document.hidden && Date.now() - at >= Math.min(every, 1e4)) load() }; document.addEventListener('visibilitychange', back)
+    return () => { on = false; clearInterval(t); document.removeEventListener('visibilitychange', back) }
   }, [path, v, every])
   return s.path == path ? s : { path } as typeof s
 }
@@ -55,9 +66,9 @@ export const useClub = () => { const c = useContext(ClubCtx); return { ...c, top
 export const Logo = () => <a href="/home" className="logo" aria-label="HWI SIST"><svg viewBox="0 0 96 72" aria-hidden="true"><path fill="currentColor" d="M0 0H10V31H16V0H26V72H16V41H10V72H0ZM35 0H45V62H51V24H61V62H67V0H77V72H35ZM86 0H96V72H86Z" /></svg><b>SIST</b></a>
 export const Ring = ({ v, size = 26, label }: { v: number; size?: number; label?: string }) => <svg className="ring" width={size} height={size} viewBox="0 0 32 32" role={label ? 'img' : undefined} aria-label={label} aria-hidden={label ? undefined : true}><circle cx="16" cy="16" r="12.5" className="bg" /><circle cx="16" cy="16" r="12.5" pathLength="100" strokeDasharray={`${Math.min(1, v) * 100} 101`} className="fg" style={v <= 0 ? { opacity: 0 } : undefined} />{v >= 1 && <circle cx="16" cy="16" r="5" className="dot" />}</svg>
 export const TeamTag = ({ id }: { id?: string | null }) => { const t = useClub().team(id); return t ? <span className="team"><i style={{ background: t.color }} />{t.name}</span> : <span className="team">Whole club</span> }
-export const Load = ({ q, children }: { q: { data?: any; error?: string }; children: (d: any) => ReactNode }) => q.data !== undefined ? <>{children(q.data)}</> : q.error ? <p className="empty" role="alert">{q.error}</p> : <p className="empty" aria-busy="true">Loading…</p>
+export const Load = ({ q, children }: { q: { data?: any; error?: string }; children: (d: any) => ReactNode }) => q.data !== undefined ? <>{children(q.data)}</> : q.error ? <p className="empty" role="alert">{q.error}</p> : <div className="wait" role="status" aria-busy="true"><span>Loading…</span><i /><i /><i /></div>
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
-export const Head = ({ title, children }: { title: string; children?: ReactNode }) => { useEffect(() => { document.title = `${title} · HWI SIST` }, [title]); return <header className="head"><h1>{title}</h1>{children && <div className="acts">{children}</div>}</header> }
+export const Head = ({ title, children, name }: { title: string; children?: ReactNode; name?: string }) => { useEffect(() => { document.title = `${title} · HWI SIST` }, [title]); return <header className="head"><h1 style={name ? { viewTransitionName: name } : undefined}>{title}</h1>{children && <div className="acts">{children}</div>}</header> }
 export function Busy({ run, children, className = 'btn', ...p }: { run: () => any; children: ReactNode; className?: string; disabled?: boolean; title?: string }) { const [b, set] = useState(false); return <button type="button" {...p} className={className} disabled={b || p.disabled} onClick={async () => { set(true); try { await run() } finally { set(false) } }}>{children}</button> }
 /** Asks again in place, so nothing is removed with one tap and no browser pop-up is needed. */
 export function Sure({ ask, children, run, className = 'btn line' }: { ask: string; children: ReactNode; run: () => any; className?: string }) {

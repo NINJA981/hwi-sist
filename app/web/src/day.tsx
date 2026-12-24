@@ -39,7 +39,10 @@ export function Screen({ slug }: { slug: string }) {
 
 // ---------- on the ticket, while the event is on
 export function Day({ code }: { code: string }) {
-  const b = '/public/ticket/' + encodeURIComponent(code), q = useApi(b + '/day', 15000), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
+  const b = '/public/ticket/' + encodeURIComponent(code), [every, setEvery] = useState(3e4), q = useApi(b + '/day', every), now = useNow(q.data?.now), [make, setMake] = useState(false), [ask, setAsk] = useState(false), d = q.data
+  // around the event, half a minute is quick enough; days before or after it, hardly anything changes
+  const near = !d || d.status == 'live' || (d.status != 'done' && +new Date(d.starts_at) - now < 72e5)
+  useEffect(() => setEvery(near ? 3e4 : 3e5), [near])
   if (!d) return null
   const c = count(d, now), open = d.asks.find((a: Row) => a.status == 'open'), live = d.status == 'live', lock = d.submit_by && +new Date(d.submit_by) - now
   if (!live && !d.agenda.length && !d.submits && !d.notices.length) return null
@@ -78,7 +81,7 @@ export function Projects({ id }: { id?: string }) {
   return <Load q={q}>{(l: Row[]) => { const p = id && l.find(x => String(x.id) == id)
     if (id) return p ? <><T t={p.title} /><A className="link first" href="/projects">All projects</A><h1>{p.title}</h1><p className="lead">{p.line}</p><section className="card"><p className="sub">{p.award && <b>{p.award}</b>}<span>{p.team_name}</span><a href={'/e/' + p.slug}>{p.event}</a></p><Built p={p} />{(p.looking || p.contact) && <><h3>Join them</h3><p>{p.looking && <>They’re looking for: {p.looking}. </>}{p.contact && <>Reach them at {p.contact}.</>}</p></>}</section></> : <><T t="Project" /><h1>That project isn’t here.</h1><A className="btn" href="/projects">See the others</A></>
     const m = l.filter(p => (!seek || p.looking) && [p.title, p.line, p.team_name, p.event, ...p.tags].join(' ').toLowerCase().includes(s.toLowerCase()))
-    return <><T t="Projects" /><h1>Built here.</h1>{l.length ? <><p className="lead">What teams made at our events.</p><div className="bar2"><input className="find" aria-label="Search projects" placeholder="A name, a team, or what it’s made with" value={s} onChange={x => set(x.target.value)} />{l.some(p => p.looking) && <div className="chips"><button aria-pressed={seek} onClick={() => setSeek(!seek)}>Looking for people</button></div>}</div><ul className="works">{m.map(p => <Card key={p.id} p={p} where />)}</ul>{!m.length && <Empty>Nothing matches that.</Empty>}</> : <p className="lead">The first projects go up after our next hackathon.</p>}</> }}</Load>
+    return <><T t="Projects" /><h1>Built here.</h1>{l.length ? <><p className="lead">What teams made at our events.</p><div className="bar2"><input className="find" aria-label="Search projects" placeholder="A name, a team, or what it’s made with" value={s} onChange={x => set(x.target.value)} />{l.some(p => p.looking) && <div className="chips"><button aria-pressed={seek} onClick={() => setSeek(!seek)}>Looking for people</button></div>}</div><ul className="works">{m.map(p => <Card key={p.id} p={p} where />)}</ul>{!m.length && <Empty>Nothing matches that.</Empty>}</> : <><p className="lead">The first projects go up after our next hackathon.</p><A className="btn" href="/e">See what’s coming up</A></>}</> }}</Load>
 }
 export function Past() {
   const q = useApi<Row[]>('/public/past')

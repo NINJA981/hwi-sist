@@ -1,14 +1,14 @@
 // Counters: what people collect with their ticket at an event, like meals and T-shirts, and who has had theirs.
 import type { Hono } from 'hono'
 import * as z from 'zod'
-import type { Db, Q, Row } from './db.ts'
+import { dated, list, type Db, type Q, type Row } from './db.ts'
 import { R, S, body, fail, insert, log, need, num, runs, update, type C, type Env } from './kit.ts'
 
 const Counter = z.strictObject({ name: R(60), kind: z.enum(['meal', 'swag']), each: z.number().int().min(1).max(20), stock: z.number().int().min(0).max(100000).nullable(), ask: S(200), closed: z.boolean() })
 const ticket = (s: string) => s.split('/').pop()!.toUpperCase()
 type Gate = (c: C) => Promise<Row>
-/** What one ticket can collect and has collected, for the person holding it. */
-export const mine = (q: Q, event: number, attendee: number) => q.all('select i.name,i.kind,i.each,i.closed,(select count(*)::int from taken t where t.item_id=i.id and t.attendee_id=$2) had from items i where i.event_id=$1 order by i.id', [event, attendee])
+/** What one ticket can collect and has collected, for the person holding it. Goes inside a bigger question, so it takes the names of the event and attendee columns there. */
+export const mine = (event: string, attendee: string) => list(`select i.name,i.kind,i.each,i.closed,(select count(*)::int from taken t where t.item_id=i.id and t.attendee_id=${attendee}) had from items i where i.event_id=${event} order by i.id`)
 /** How each counter did, for the report. */
 export const totals = (q: Q, event: number) => q.all('select i.id,i.name,i.kind,i.stock,count(t.item_id)::int given,count(distinct t.attendee_id)::int people from items i left join taken t on t.item_id=i.id where i.event_id=$1 group by i.id order by i.id', [event])
 
@@ -18,13 +18,15 @@ export function counterRoutes(api: Hono<Env>, db: Db, door: Gate, boss: Gate) {
   const said = `coalesce(nullif(a.answers->>i.ask,''),nullif(n.answers->>i.ask,''),'')`
   api.get('/events/:id/counters', async c => {
     const e = await door(c), s = (c.req.query('q') ?? '').trim().slice(0, 60), item = Number(c.req.query('item')) || 0
+    const r = (await db.one(`select ${list('select i.*,(select count(*)::int from taken t where t.item_id=i.id) given,(select count(distinct attendee_id)::int from taken t where t.item_id=i.id) people from items i where i.event_id=$1 order by i.id')} list,
+      (select count(*)::int from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and a.checked_in_at is not null and n.status='confirmed') arrived,
+      ${list(`select x.answer,count(*)::int people,count(*) filter(where had)::int had from (select ${said} answer,exists(select 1 from taken t where t.item_id=i.id and t.attendee_id=a.id) had from items i join attendees a on a.event_id=i.event_id and a.active and a.checked_in_at is not null join entries n on n.id=a.entry_id and n.status='confirmed' where i.id=$2 and i.event_id=$1 and i.ask<>'') x group by x.answer order by 2 desc,1 limit 30`)} split,
+      ${list('select a.name,a.code,t.at from taken t join attendees a on a.id=t.attendee_id join items i on i.id=t.item_id where t.item_id=$2 and i.event_id=$1 order by t.at desc,t.nth desc limit 8')} recent`, [e.id, item]))!
     return c.json({
-      list: await db.all(`select i.*,(select count(*)::int from taken t where t.item_id=i.id) given,(select count(distinct attendee_id)::int from taken t where t.item_id=i.id) people from items i where i.event_id=$1 order by i.id`, [e.id]),
-      arrived: (await db.one(`select count(*)::int n from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and a.checked_in_at is not null and n.status='confirmed'`, [e.id]))!.n,
+      list: dated(r.list, 'created_at'), arrived: r.arrived, recent: dated(r.recent, 'at'),
       asks: e.questions.filter((x: Row) => ['short', 'choice', 'many', 'yes'].includes(x.type)).map((x: Row) => x.label),
       // so the kitchen can see how many of each are still to come
-      split: item ? await db.all(`select x.answer,count(*)::int people,count(*) filter(where had)::int had from (select ${said} answer,exists(select 1 from taken t where t.item_id=i.id and t.attendee_id=a.id) had from items i join attendees a on a.event_id=i.event_id and a.active and a.checked_in_at is not null join entries n on n.id=a.entry_id and n.status='confirmed' where i.id=$1 and i.event_id=$2 and i.ask<>'') x group by x.answer order by 2 desc,1 limit 30`, [item, e.id]) : [],
-      recent: item ? await db.all('select a.name,a.code,t.at from taken t join attendees a on a.id=t.attendee_id join items i on i.id=t.item_id where t.item_id=$1 and i.event_id=$2 order by t.at desc,t.nth desc limit 8', [item, e.id]) : [],
+      split: r.split,
       found: s.length < 2 || !item ? [] : await db.all(`select a.code,a.name,n.team_name,a.checked_in_at is not null here,(select count(*)::int from taken t where t.item_id=$3 and t.attendee_id=a.id) had from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and n.status='confirmed' and (a.name ilike $2 or n.team_name ilike $2) order by a.name limit 20`, [e.id, '%' + s.replace(/[%_\\]/g, '\\$&') + '%', item]),
     })
   })

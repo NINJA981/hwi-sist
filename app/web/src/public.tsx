@@ -7,7 +7,7 @@ import { After, Day, FindTeam, Judge, My, MyCard, Past, Projects, Screen } from 
 import { pic } from './draw'
 import { A, Copy, Form, Input, Load, Logo, Ring, Sure, act, api, date, go, plural, time, toast, useApi, when, type Field, type Row } from './ui'
 
-const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main></div>
+const Frame = ({ children, tone = 'yel' }: { children: ReactNode; tone?: string }) => <div className={'pub ' + tone}><header className="bar"><Logo /><nav aria-label="Main"><a href="/home">Home</a><A href="/e">Events</A><a href="/team.html">Team</a><A href="/apply">Join</A></nav></header><main id="main">{children}</main><footer className="feet noprint"><nav aria-label="More"><A href="/projects">What people built</A><A href="/my">Your HWI page</A><A href="/verify">Check a certificate</A><a href="/privacy">Privacy</a><A href="/app">Crew sign in</A></nav><p>HackWithIndia SIST, Sathyabama, Chennai</p></footer></div>
 const T = ({ t }: { t: string }) => { useEffect(() => { document.title = t + ' · HWI SIST' }, [t]); return null }
 export function Public({ path }: { path: string[] }) {
   const [a, b] = path
@@ -18,12 +18,12 @@ const KIND: Row = { long: 'long', choice: 'select', email: 'email', phone: 'tel'
 const ask = (qs: Row[]): Field[] => qs.filter(q => q.type != 'note').map(q => ({ k: q.label, label: q.label, req: q.required && q.type != 'yes', hint: q.hint, type: KIND[q.type] ?? 'text', opts: q.type == 'choice' ? [...(q.required ? [] : [[null, 'Skip'] as [any, string]]), ...q.options.map((o: string) => [o, o])] : undefined }))
 function Events() {
   const q = useApi<Row[]>('/public/events')
-  return <><T t="Events" /><Load q={q}>{(l: Row[]) => l.length ? <><h1>What’s on</h1><ul className="wall">{l.map(e => <li key={e.id}><A href={'/e/' + e.slug}><h2>{e.title}</h2><p>{e.summary}</p><p><b>{when(e.starts_at)}</b><br />{e.place}</p></A></li>)}</ul></> : <><h1>Nothing’s open yet.</h1><p className="lead">The next event is still being made. Come back soon.</p></>}</Load><Past /><p className="acts more2"><A className="btn" href="/projects">What people built</A><A className="btn line" href="/my">Your HWI page</A></p></>
+  return <><T t="Events" /><Load q={q}>{(l: Row[]) => l.length ? <><h1>What’s on</h1><ul className="soon">{l.map(e => <li key={e.id}><A href={'/e/' + e.slug}>{e.starts_at && <time dateTime={e.starts_at}><b>{new Date(e.starts_at).getDate()}</b>{new Date(e.starts_at).toLocaleDateString('en-IN', { month: 'short' })}</time>}<div><h2 style={{ viewTransitionName: 'ev-' + e.slug }}>{e.title}</h2>{e.summary && <p>{e.summary}</p>}<p><b>{e.starts_at ? when(e.starts_at) : 'Date to be announced'}</b>{e.place && <><br />{e.place}</>}</p></div></A></li>)}</ul></> : <><h1>Nothing’s open yet.</h1><p className="lead">The next event is still being made. Come back soon.</p></>}</Load><Past /></>
 }
 function Event({ slug }: { slug: string }) {
   const q = useApi('/public/events/' + slug), [got, setGot] = useState<Row | null>(null)
   return <Load q={q}>{e => { const o = e.opens_at && +new Date(e.now) < +new Date(e.opens_at), over = e.closes_at && +new Date(e.now) > +new Date(e.closes_at), can = e.status == 'open' && !o && !over
-    return <><T t={e.title} /><EventView e={e} card={got ? <Got g={got} note={e.page?.done} /> : e.status == 'cancelled' ? <h2>This one isn’t happening.</h2> : e.status == 'done' ? <h2>This one’s finished.</h2> : e.status == 'live' ? <h2>It’s happening right now.</h2> : can ? <><h2>{e.page?.hide?.includes('seats') ? 'Register' : e.seats_left ? `${plural(e.seats_left, 'seat')} left` : 'Full, but the waiting list is moving'}</h2><Register e={e} done={setGot} /></> : <><h2>{over ? 'Registration has closed.' : o ? 'Registration isn’t open yet.' : 'Registration is closed right now.'}</h2>{o && <p>It opens {when(e.opens_at)}.</p>}</>} />{e.status == 'done' && <After slug={slug} />}{e.status == 'open' && e.team_max > 1 && !got && <FindTeam slug={slug} />}{e.status == 'live' && <p className="acts more2"><a className="btn" href={'/live/' + slug}>Follow it live</a></p>}</> }}</Load>
+    return <><T t={e.title} /><EventView e={e} open={can && !got} card={got ? <Got g={got} note={e.page?.done} /> : e.status == 'cancelled' ? <h2>This one isn’t happening.</h2> : e.status == 'done' ? <h2>This one’s finished.</h2> : e.status == 'live' ? <h2>It’s happening right now.</h2> : can ? <><h2>{e.page?.hide?.includes('seats') ? 'Register' : e.seats_left ? `${plural(e.seats_left, 'seat')} left` : 'Full, but the waiting list is moving'}</h2><Register e={e} done={setGot} /></> : <><h2>{over ? 'Registration has closed.' : o ? 'Registration isn’t open yet.' : 'Registration is closed right now.'}</h2>{o && <p>It opens {when(e.opens_at)}.</p>}</>} />{e.status == 'done' && <After slug={slug} />}{e.status == 'open' && e.team_max > 1 && !got && <FindTeam slug={slug} />}{e.status == 'live' && <p className="acts more2"><a className="btn" href={'/live/' + slug}>Follow it live</a></p>}</> }}</Load>
 }
 const link = (s: string) => s.split(/(https?:\/\/[^\s)]+)/g).map((x, i) => i % 2 ? <a key={i} href={x} target="_blank" rel="noopener noreferrer">{x.replace(/^https?:\/\/(www\.)?/, '')}</a> : x)
 /** Plain text with a little shape: a blank line starts a paragraph, lines starting with “- ” make a list, and links work. */
@@ -34,18 +34,20 @@ const dayName = (e: Row, i: number) => e.days[i]?.label || `Day ${i + 1}`
 /** The public page: what the crew wrote, in the order they chose. card is the registration box. */
 const filled = (x: Row) => ['title', 'text', 'time', 'image', 'link'].some(k => x[k]?.trim())
 /** draft: the editor's preview, which also shows sections nobody has filled in yet. */
-export function EventView({ e, card, draft }: { e: Row; card: ReactNode; draft?: boolean }) {
+export function EventView({ e, card, draft, open = !!draft }: { e: Row; card: ReactNode; draft?: boolean; open?: boolean }) {
   const p: Row = e.page ?? {}, hide = new Set<string>(p.hide ?? []), days: Row[] = e.days ?? [], blocks: Row[] = (p.blocks ?? []).filter((b: Row) => !b.hidden && (draft || b.body?.trim() || (b.items ?? []).some(filled)))
+  const jump = <a className="btn" href="#register" onClick={x => { x.preventDefault(); x.currentTarget.closest('.evp')?.querySelector('#register')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }) }}>{p.button || 'Register'}</a>
   return <div className={'evp tone-' + (p.tone || 'yellow')}>
     {p.cover && <img className="cover" src={pic(p.cover, 1600)} alt="" />}
-    <h1>{e.title}</h1>{e.summary && <p className="lead">{e.summary}</p>}
+    <h1 style={{ '--n': longest(e.title), viewTransitionName: draft ? undefined : 'ev-' + e.slug } as any}>{e.title}</h1>{e.summary && <p className="lead">{e.summary}</p>}
     {(!hide.has('when') || !hide.has('place') || !hide.has('teams')) && <dl className="when">
       {!hide.has('when') && <div><dt>When</dt><dd>{days.length > 1 ? <ul className="days">{days.map((d, i) => <li key={i}><b>{dayName(e, i)}</b> {range(d.starts_at, d.ends_at)}{d.place && d.place != e.place && <small>, {d.place}</small>}</li>)}</ul> : range(e.starts_at, e.ends_at)}</dd></div>}
       {!hide.has('place') && <div><dt>Where</dt><dd>{e.place || (days.find(d => d.place)?.place) || 'We’ll say soon'}</dd></div>}
       {!hide.has('teams') && <div><dt>Teams</dt><dd>{e.team_max == 1 ? 'Come on your own' : e.team_min == e.team_max ? `${e.team_min} people` : `${e.team_min} to ${e.team_max} people`}</dd></div>}
-      {blocks.length > 0 && <div className="jump2"><a className="btn" href="#register" onClick={x => { x.preventDefault(); x.currentTarget.closest('.evp')?.querySelector('#register')?.scrollIntoView({ behavior: 'smooth' }) }}>{p.button || 'Register'}</a></div>}</dl>}
+      {blocks.length > 0 && open && <div className="jump2">{jump}</div>}</dl>}
     {!hide.has('about') && <Rich text={e.about} className="about" />}
     {blocks.map((b, i) => <Block key={i} b={b} e={e} />)}
+    {blocks.length > 0 && open && <div className="stick">{jump}</div>}
     <section className="card" id="register">{card}</section></div>
 }
 function Block({ b, e }: { b: Row; e: Row }) {
@@ -87,14 +89,21 @@ const hail = (t: Row) => !ok(t) || t.event_status == 'cancelled' ? t.name : t.ev
 const soon = (t: Row) => ok(t) && ['approved', 'open'].includes(t.event_status) && t.starts_at && +new Date(t.starts_at) > Date.now() ? ` is ${inDays(t.starts_at)}.` : ''
 /** Opens Google Calendar with the event filled in. It links the public page, not the ticket, which is private. */
 const gcal = (t: Row) => { const f = (v: string | number) => new Date(v).toISOString().replace(/[-:]|\.\d+/g, ''); return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates: f(t.starts_at) + '/' + f(t.ends_at ?? +new Date(t.starts_at) + 72e5), location: t.place ?? '', details: location.origin + '/e/' + t.slug }) }
+/** Where someone is between saving a seat and getting the certificate. */
+function Way({ t }: { t: Row }) {
+  const s: [string, boolean][] = [['Seat saved', true], [t.checked_in_at ? 'Checked in' : 'Check in', !!t.checked_in_at], ['Feedback', !!t.reviewed], ['Certificate', !!t.certificate]], at = s.findIndex(x => !x[1])
+  return <ol className="way" aria-label="Your progress">{s.map(([n, did], i) => <li key={n} className={did ? 'did' : i == at ? 'at' : ''} aria-current={i == at ? 'step' : undefined}><Ring v={did ? 1 : i == at ? .3 : 0} size={30} />{n}</li>)}</ol>
+}
+/** The end of one page is the start of the next: no ticket, certificate or project is a dead end. */
+export const Onward = ({ slug, done }: { slug?: string; done?: boolean }) => <nav className="onward noprint" aria-label="Where next">{slug && <A href={'/e/' + slug}><b>{done ? 'How it went' : 'The event page'}</b><span>{done ? 'Winners and what teams built' : 'The schedule, prizes and answers'}</span></A>}<A href="/my"><b>Your HWI page</b><span>Every ticket, stamp and certificate you have</span></A><A href="/e"><b>What’s on</b><span>The next thing to come to</span></A></nav>
 function Ticket({ code }: { code: string }) {
   const q = useApi('/public/ticket/' + encodeURIComponent(code)), [img, setImg] = useState('')
   useEffect(() => { QRCode.toDataURL(location.origin + '/t/' + code, { margin: 1, width: 640, errorCorrectionLevel: 'M' }).then(setImg) }, [code])
-  return <Load q={q}>{t => <><T t="Your ticket" /><article className="ticket"><div><h1 style={{ '--n': longest(hail(t)) } as any}>{hail(t)}</h1><p className="lead">{t.title}{soon(t)}</p><p>{hail(t) != t.name && <><b>{t.name}</b><br /></>}{t.team_name && <>Team {t.team_name}<br /></>}{t.days?.length > 1 ? t.days.map((d: Row, i: number) => <Fragment key={i}>{d.label || `Day ${i + 1}`}: {range(d.starts_at, d.ends_at)}<br /></Fragment>) : when(t.starts_at)}<br />{t.place}</p></div>{!t.active || t.status == 'cancelled' ? <p className="stamp">Cancelled</p> : t.status == 'waitlisted' ? <p className="stamp">On the waiting list</p> : <figure><img src={img || undefined} alt={'Ticket code ' + t.code} width="320" height="320" /><figcaption>{t.code}</figcaption></figure>}</article>
+  return <Load q={q}>{t => <><T t="Your ticket" /><article className="ticket"><div><h1 style={{ '--n': longest(hail(t)) } as any}>{hail(t)}</h1><p className="lead">{t.title}{soon(t)}</p><p>{hail(t) != t.name && <><b>{t.name}</b><br /></>}{t.team_name && <>Team {t.team_name}<br /></>}{t.days?.length > 1 ? t.days.map((d: Row, i: number) => <Fragment key={i}>{d.label || `Day ${i + 1}`}: {range(d.starts_at, d.ends_at)}<br /></Fragment>) : when(t.starts_at)}<br />{t.place}</p></div>{!t.active || t.status == 'cancelled' ? <p className="stamp">Cancelled</p> : t.status == 'waitlisted' ? <p className="stamp">On the waiting list</p> : <figure><img src={img || undefined} alt={'Ticket code ' + t.code} width="320" height="320" /><figcaption>{t.code}</figcaption></figure>}{ok(t) && t.event_status != 'cancelled' && <Way t={t} />}</article>
     {ok(t) && ['approved', 'open', 'live'].includes(t.event_status) && <Day code={code} />}
     {t.checked_in_at && <section className="card"><h2>You’re checked in.</h2>{['live', 'done'].includes(t.event_status) && !t.reviewed && <Form go="Send" init={{ rating: '' }} fields={[{ k: 'rating', label: 'How was it?', type: 'select', req: true, opts: [[5, '5, loved it'], [4, '4, good'], [3, '3, fine'], [2, '2, not great'], [1, '1, bad']] }, { k: 'good', label: 'What worked', type: 'long' }, { k: 'better', label: 'What should change', type: 'long' }]} save={v => act(`/public/ticket/${code}/feedback`, 'POST', v, 'Thank you. The next one will be better for it.')} />}{t.reviewed && <p>Thanks for the feedback.</p>}{t.certificate && <A className="btn" href={'/verify/' + t.certificate}>Your certificate</A>}</section>}
     {ok(t) && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && t.starts_at && <div className="acts tcal"><a className="btn" href={`/api/public/ticket/${code}/calendar.ics`}>Add to calendar</a>{!(t.days?.length > 1) && <a className="btn line" href={gcal(t)} target="_blank" rel="noopener noreferrer">Google Calendar</a>}</div>}
-    {t.active && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && <p className="hint">Can’t make it? <Sure ask="Give up your seat?" className="link" run={() => act(`/public/ticket/${code}/cancel`, 'POST', undefined, 'Done. Someone on the waiting list may get it.')}>Give your seat to someone else</Sure></p>}</>}</Load>
+    {t.active && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && <p className="hint">Can’t make it? <Sure ask="Give up your seat?" className="link" run={() => act(`/public/ticket/${code}/cancel`, 'POST', undefined, 'Done. Someone on the waiting list may get it.')}>Give your seat to someone else</Sure></p>}<Onward slug={t.slug} done={t.event_status == 'done'} /></>}</Load>
 }
 function Apply() {
   const q = useApi('/public/apply'), [ok, setOk] = useState(false), hu = useHuman()
@@ -119,5 +128,5 @@ function Verify({ code }: { code: string }) {
     <section className={'proof noprint' + (x.revoked ? ' bad' : '')}><h1>{x.revoked ? 'This certificate was withdrawn.' : 'This certificate is real.'}</h1><p>{x.revoked ? 'HWI SIST issued it, then took it back. It’s no longer valid.' : 'HWI SIST issued it. Check that these details match the one you were given.'}</p>
       <dl className="facts"><dt>Name</dt><dd>{x.name}</dd><dt>For</dt><dd>{x.title}</dd><dt>As</dt><dd>{kindName(x.kind)}{x.note && x.kind != 'participant' ? ', ' + x.note : ''}</dd><dt>Issued</dt><dd>{date(x.issued_at)}</dd><dt>Code</dt><dd>{x.code}</dd></dl></section>
     {!x.revoked && <Mine x={x} />}
-    {!x.revoked && <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}</>}</Load>
+    {!x.revoked && <><PaperSize d={x.design} /><CertView d={x.design} x={x} /></>}{!x.revoked && <div className="acts noprint"><button className="btn" onClick={() => print()}>Print or save as PDF</button></div>}<Onward /></>}</Load>
 }

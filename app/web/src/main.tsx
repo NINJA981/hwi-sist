@@ -10,6 +10,7 @@ import { Money } from './money'
 import { ClubPages } from './club'
 import { Public } from './public'
 import { Fresh, HowTo, Install } from './install'
+import { opened } from './open'
 import { seenToday, sawToday, Welcome } from './welcome'
 
 const NAV: [string, string, string][] = [['', 'Today', 'M4 11l8-7 8 7v9h-5v-6H9v6H4z'], ['work', 'Work', 'M4 7l2 2 3-4M4 17l2 2 3-4M13 7h7M13 17h7'], ['events', 'Events', 'M4 6h16v14H4zM4 11h16M8 3v5M16 3v5'], ['people', 'People', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.500-6s6.500 2 6.500 6M16 4.500a3.500 3.500 0 0 1 0 6M18 14.500c2.300.8 3.500 2.700 3.500 5.500'], ['money', 'Money', 'M6 4h12M6 9h12M6 4h4a5 5 0 0 1 0 10H6l8 7'], ['club', 'Club', 'M5 21V4h14l-4 5 4 5H5']]
@@ -52,6 +53,7 @@ function App() {
   useEffect(() => { if (club?.me.welcomed && path.length > 1) sawToday(club.me.id) }, [club, path.length])
   const load = () => api('/me').then(set, () => set(null)).finally(() => setReady(true))
   useEffect(() => { if (!inApp) return; load(); const out = () => set(null), inn = () => { setGreeted(false); refresh(); load() }; addEventListener('signed-out', out); addEventListener('signed-in', inn); addEventListener('club-changed', load); return () => { removeEventListener('signed-out', out); removeEventListener('signed-in', inn); removeEventListener('club-changed', load) } }, [inApp])
+  useEffect(() => { if (!inApp || ready || path[1] == 'invite') opened() }, [inApp, ready])
   return <>{!inApp ? <Public path={path} /> : path[1] == 'invite' ? <Door invite={path[2]} /> : !ready ? null : club ? <ClubCtx.Provider value={club}>{hello ? <Welcome key={club.me.id} done={() => setGreeted(true)} /> : <Shell path={path} />}</ClubCtx.Provider> : <Door />}<Toasts /></>
 }
 createRoot(document.getElementById('root')!).render(<App />)
