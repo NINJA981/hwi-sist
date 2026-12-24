@@ -239,3 +239,5 @@ body:has(.who){--foot:calc(60px + env(safe-area-inset-bottom))}body:has(.who) ma
 main .menu>div{position:fixed;inset:auto 12px calc(var(--foot) + 12px);width:auto;max-width:none}main .menu>div>button{min-height:52px;font-size:17px}
 .cols4{display:flex;gap:6px;margin-bottom:18px}.cols4{flex-wrap:nowrap}.cols4 button{flex:1 1 auto;padding:8px 5px;font-size:14px;letter-spacing:-.01em;white-space:nowrap}.board{grid-template-columns:minmax(0,1fr)}.board section:not(.on),.board h2{display:none}
 .evp .jump2{width:100%}.evp .jump2 .btn{width:100%}.fold>summary{flex-wrap:nowrap}.fold>summary span{font-size:14px;max-width:46%}}
+/* installed on a phone: keep clear of the notch and the home bar */
+body{padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}.howto{padding-left:22px;display:grid;gap:12px;margin-bottom:20px}.demo .link{color:#fff;margin:0;min-height:0}

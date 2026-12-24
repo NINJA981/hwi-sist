@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createApp, shell } from './app.ts'
 import { type Db } from './db.ts'
 import { remind } from './mail.ts'
@@ -153,7 +153,7 @@ test('the homepage sees only what is public, and a shared event link names the e
   assert.deepEqual(Object.keys(d.event).filter(k => /_by|lead|id$/.test(k)), [])
   const page = (p: string) => shell(db, '<title>HWI SIST</title>', p, 'https://hwi.test'), h = await page('/e/' + e.slug)
   assert.ok(h.includes('&#60;b&#62;') && !h.includes('<b>') && h.includes('https://hwi.test/og.png'))
-  assert.ok(!(await page('/e/' + hidden.slug)).includes('Secret')); assert.equal(await page('/app/people'), '<title>HWI SIST</title>')
+  assert.ok(!(await page('/e/' + hidden.slug)).includes('Secret')); assert.match(await page('/app/people'), /<title>HWI SIST<\/title>$/); assert.doesNotMatch(await page('/app/people'), /og:/)
 })
 test('president and vice president can move, change and delete anything', async () => {
   await join('vp', 'vice', null)
@@ -388,4 +388,11 @@ test('outbox: clubs that already exist give it to their leads once, and untickin
   const before = await who(); await take(); await db.all(`delete from settings where key='leads_outbox'`); assert.deepEqual(await who(), [])
   await db.all(sql); assert.deepEqual(await who(), before); assert.ok(before.includes('lead-pr') && !before.includes('member'))
   await take(); await db.all(sql); assert.deepEqual(await who(), []); await db.all(`update roles set caps=caps||'["outbox.send"]'::jsonb where rank=3`)
+})
+
+test('only the crew app can be installed, and what it points at exists', async () => {
+  const html = readFileSync('web/index.html', 'utf8'), page = (p: string) => shell(db, html, p, 'https://s')
+  for (const p of ['/app', '/app/events/1']) { const h = await page(p); assert.match(h, /rel="manifest"/); assert.match(h, /viewport-fit=cover/) }
+  for (const p of ['/apply', '/e', '/t/x', '/my']) assert.doesNotMatch(await page(p), /rel="manifest"/)
+  const m = JSON.parse(readFileSync('../prototype/app.webmanifest', 'utf8')); for (const f of [...m.icons.map((i: any) => i.src), '/sw.js', '/offline.html', '/vendor/anybody.woff2']) assert.ok(existsSync('../prototype' + f), f)
 })
