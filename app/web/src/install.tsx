@@ -6,6 +6,8 @@ let ask: any = null
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); ask = e; dispatchEvent(new Event('can-install')) })
 addEventListener('appinstalled', () => { ask = null; dispatchEvent(new Event('can-install')); toast('Installed. Look for HWI SIST with your apps.') })
 const installed = () => matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true
+// A new tab is a browser tab with an address bar. Inside the installed app our own pages open in place instead, and Back returns.
+addEventListener('click', e => { const a = (e.target as Element).closest?.<HTMLAnchorElement>('a[target=_blank]'); if (a && installed() && a.origin == location.origin && !a.pathname.startsWith('/api/')) a.removeAttribute('target') }, true)
 const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 
 /** The "Install the app" step. It only shows where installing works and hasn't been done. */

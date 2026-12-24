@@ -1,10 +1,9 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Cel, Num, OneLine, PARTS, Qr, layoutOf, measure, paper, qrMin, settle, spotOf, type Arranging, type Extra, type Layout, type Spot } from './arrange'
 import { Busy, Form, Load, Panel, Sure, act, date, toast, useApi, type Row } from './ui'
+import { CERT_KINDS, kindName } from './kinds'
 
 /** The four kinds of certificate, each with its own wording. */
-export const CERT_KINDS: [string, string, string][] = [['participant', 'Participant', ''], ['winner', 'Winner', 'first place'], ['crew', 'Crew', 'front desk'], ['guest', 'Guest', 'a speaker']]
-export const kindName = (k: string) => CERT_KINDS.find(x => x[0] == k)?.[1] ?? k
 const STYLES: [string, string][] = [['classic', 'Classic'], ['modern', 'Modern'], ['bold', 'Bold'], ['minimal', 'Minimal']]
 const FONTS: [string, string][] = [['serif', 'Serif'], ['sans', 'Clean'], ['display', 'Loud']]
 const WORDS = '{event} {dates} {place} {note} {club}'

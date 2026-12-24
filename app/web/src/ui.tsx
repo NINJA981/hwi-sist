@@ -12,8 +12,15 @@ export const go = (to: string, replace = false) => {
   const page = !replace && new URL(to, location.href).pathname != location.pathname, turn = () => { subs.forEach(f => f()); if (!replace && !to.includes('?')) scrollTo(0, 0) }
   history[replace ? 'replaceState' : 'pushState'](null, '', to)
   if (!page || !document.startViewTransition || document.hidden || matchMedia('(prefers-reduced-motion:reduce)').matches) return turn()
-  const v = document.startViewTransition(async () => { flushSync(turn); await drawn(300) }); v.ready.catch(() => {}); v.finished.catch(() => {})
+  const v = moving = document.startViewTransition(async () => { flushSync(turn); await drawn(300) }), end = () => { if (moving == v) moving = null }; v.ready.catch(() => {}); v.finished.then(end, end)
 }
+/** While one page slides into the next, the browser gives taps to the page as a whole. This finishes the slide and passes the tap to what's under the finger. */
+let moving: ViewTransition | null = null
+addEventListener('click', e => {
+  const v = moving; if (!v || e.target != document.documentElement) return
+  const on = () => { const x = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('a,button,summary,label,input,select,textarea'); x?.focus({ preventScroll: true }); x?.click() }
+  v.finished.then(on, on); v.skipTransition()
+}, true)
 export const usePath = () => new URL(useSyncExternalStore(f => (subs.add(f), () => { subs.delete(f) }), () => location.href))
 export const A = (p: ComponentProps<"a"> & { href: string }) => <a {...p} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); p.onClick?.(e); go(p.href) }} />
 export const useOpen = (key: string): [number | null, (id: number | null) => void] => { const u = usePath(), v = Number(u.searchParams.get(key)); return [v || null, id => go(u.pathname + (id ? `?${key}=${id}` : ''), true)] }
@@ -21,9 +28,10 @@ export const useOpen = (key: string): [number | null, (id: number | null) => voi
 // ---------- server
 let version = 0; const vs = new Set<() => void>()
 export const refresh = () => { version++; vs.forEach(f => f()) }
+// Only changes carry x-hwi. A plain read matches what the page's <link rel=preload> already asked for, so it isn't asked twice.
 export async function api<T = any>(path: string, method = 'GET', body?: unknown, extra: Record<string, string> = {}): Promise<T> {
   let r: Response
-  try { r = await fetch('/api' + path, { method, headers: { 'x-hwi': '1', ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
+  try { r = await fetch('/api' + path, { method, headers: { ...(method == 'GET' ? {} : { 'x-hwi': '1' }), ...extra, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }) } catch { throw new Error('You’re offline, or the server isn’t running. Try again in a moment.') }
   const d = await r.json().catch(() => null)
   if (r.status == 401 && !path.startsWith('/public')) { dispatchEvent(new Event('signed-out')) }
   if (!r.ok) throw new Error(d?.error ?? 'Something broke. Try again.')

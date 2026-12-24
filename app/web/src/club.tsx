@@ -3,7 +3,8 @@ import { Busy, Empty, Fold, Form, Head, Load, Panel, Ring, Sure, TeamTag, act, a
 import { Tabs } from './work'
 import { Questions } from './events'
 import { QTYPES } from './page'
-import { CertEditor, kindName } from './cert'
+import { CertEditor } from './cert'
+import { kindName } from './kinds'
 const again = () => dispatchEvent(new Event('club-changed'))
 export function ClubPages({ sub = '' }: { sub?: string }) {
   const c = useClub(), all: [string, string, boolean, () => ReactNode][] = [['', 'Announcements', true, Posts], ['library', 'Library', true, Library], ['handover', 'Handover', true, Handover], ['certificates', 'Certificates', c.can('certificates.issue'), Certificates], ['outbox', 'Outbox', c.can('outbox.send'), Outbox], ['history', 'History', c.can('history.view'), History], ['settings', 'Settings', c.can('settings.manage') || c.can('recruit.decide'), Settings]], ok = all.filter(a => a[2]), P = (ok.find(a => a[0] == sub) ?? ok[0])[3]

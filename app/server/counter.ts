@@ -10,7 +10,7 @@ type Gate = (c: C) => Promise<Row>
 /** What one ticket can collect and has collected, for the person holding it. Goes inside a bigger question, so it takes the names of the event and attendee columns there. */
 export const mine = (event: string, attendee: string) => list(`select i.name,i.kind,i.each,i.closed,(select count(*)::int from taken t where t.item_id=i.id and t.attendee_id=${attendee}) had from items i where i.event_id=${event} order by i.id`)
 /** How each counter did, for the report. */
-export const totals = (q: Q, event: number) => q.all('select i.id,i.name,i.kind,i.stock,count(t.item_id)::int given,count(distinct t.attendee_id)::int people from items i left join taken t on t.item_id=i.id where i.event_id=$1 group by i.id order by i.id', [event])
+export const TOTALS = 'select i.id,i.name,i.kind,i.stock,count(t.item_id)::int given,count(distinct t.attendee_id)::int people from items i left join taken t on t.item_id=i.id where i.event_id=$1 group by i.id order by i.id'
 
 export function counterRoutes(api: Hono<Env>, db: Db, door: Gate, boss: Gate) {
   const one = async (q: Q, c: C, e: Row, lock = '') => need(await q.one(`select * from items where id=$1 and event_id=$2${lock}`, [num(c, 'i'), e.id]), 'That counter')

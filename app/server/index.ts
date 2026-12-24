@@ -17,7 +17,7 @@ const app = createApp(db, { site, setupKey, demo, turnstile: ts, send: process.e
 
 app.use('*', headers)
 app.use('/app-assets/*', serveStatic({ root: './dist' }))
-const page = async (c: any) => c.html(await shell(db, await readFile('dist/index.html', 'utf8'), c.req.path, site))
+const page = async (c: any) => c.html(await shell(db, await readFile('dist/index.html', 'utf8'), c.req.path, site, c.req.header('cookie')))
 for (const p of ['/app', '/app/*', '/e', '/e/*', '/t/*', '/apply', '/verify', '/verify/*', '/live/*', '/projects', '/projects/*', '/judge/*', '/find/*', '/my', '/my/*']) app.get(p, page)
 app.get('/home', serveStatic({ path: '../prototype/home.html' }))
 app.get('/privacy', serveStatic({ path: '../prototype/privacy.html' }))

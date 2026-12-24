@@ -5,7 +5,7 @@
   "description": "Tasks, events and check-in for the HWI SIST crew.",
   "lang": "en",
   "start_url": "/app",
-  "scope": "/app",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#fac800",
   "theme_color": "#ffffff",

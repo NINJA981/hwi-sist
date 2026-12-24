@@ -1,13 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { act, api, clubChanged, day0, Form, go, TeamTag, useApi, useClub, type Row } from './ui'
+import { act, api, clubChanged, Form, go, TeamTag, useApi, useClub, type Row } from './ui'
 import { ANSWERS, Photo, SOCIALS, flatSocials, packSocials } from './people'
 import { todo } from './today'
 import { first, greet, longest, news, quip } from './hello'
-
-// ---------- once a day, on this device
-const KEY = 'hwi-hello'
-export const seenToday = (id: number) => { try { return localStorage.getItem(KEY) == id + ' ' + day0() } catch { return false } }
-export const sawToday = (id: number) => { try { localStorage.setItem(KEY, id + ' ' + day0()) } catch {} }
+import { sawToday } from './seen'
 
 type Mood = 'up' | 'lean' | 'hop'
 /** The six bars go up one team at a time, and this person drops in as the I. It leans on the W when there's nothing to do, and hops when there is. */

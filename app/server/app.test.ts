@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { createApp, shell } from './app.ts'
+import { createApp, CSP, shell } from './app.ts'
 import { type Db } from './db.ts'
 import { remind } from './mail.ts'
 import { openLocal } from './db-local.ts'
@@ -398,8 +398,21 @@ test('only the crew app can be installed, and what it points at exists', async (
   for (const p of ['/app', '/app/events/1']) { const h = await page(p); assert.match(h, /rel="manifest"/); assert.match(h, /viewport-fit=cover/) }
   for (const p of ['/apply', '/e', '/t/x', '/my']) assert.doesNotMatch(await page(p), /rel="manifest"/)
   const m = JSON.parse(readFileSync('../prototype/app.webmanifest', 'utf8')); for (const f of [...m.icons.map((i: any) => i.src), '/sw.js', '/offline.html', '/vendor/anybody.woff2']) assert.ok(existsSync('../prototype' + f), f)
+  assert.equal(m.scope, '/', 'public pages open inside the installed app, without a browser bar')
+  assert.match(await page('/app'), /id="splash"/); assert.doesNotMatch(await page('/e'), /id="splash"/, 'the opening screen is only for opening the app')
 })
 
+test('a page lists only the code and questions its address needs', async () => {
+  const html = '<title>x</title><link rel="modulepreload" href="/a.js" data-for="public club"><link rel="modulepreload" href="/b.js" data-for="work welcome"></head>', page = (p: string, c?: string) => shell(db, html, p, 'https://s', c), IN = 'x=1; hwi=abc'
+  const e = await page('/e'); assert.match(e, /a\.js/); assert.doesNotMatch(e, /b\.js|data-for/); assert.match(e, /as="fetch" crossorigin href="\/api\/public\/events"/)
+  const w = await page('/app/work', IN); assert.match(w, /b\.js/); assert.doesNotMatch(w, /a\.js/); assert.match(w, /\/api\/tasks"/)
+  const out = await page('/app'); assert.doesNotMatch(out, /\.js|api\/today/); assert.match(out, /api\/public\/state/)
+  assert.doesNotMatch(await page('/e/"><script>'), /api\//)
+})
+test('nothing on the site is fetched from Google', () => {
+  assert.doesNotMatch(CSP, /google|gstatic/); for (const f of ['web/index.html', ...['index', 'home', 'team', 'privacy', 'offline'].map(n => `../prototype/${n}.html`)]) assert.doesNotMatch(readFileSync(f, 'utf8'), /googleapis|gstatic/, f)
+  for (const f of ['hanken.woff2', 'hanken-more.woff2', 'hanken-OFL.txt']) assert.ok(existsSync('../prototype/vendor/' + f), f)
+})
 // ---------- the security audit of 25 December 2026
 test('safety: executives can’t open each other’s accounts, and old links die with the person who made them', async () => {
   await join('exec2', 'executive', null); const at = (id: number) => `/people/${id}`
