@@ -150,3 +150,17 @@ test('my HWI: the link goes to the email only, and shows only that person', asyn
   const two = await ok('pres', 'POST', '/events', { title: 'Second', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
   const tk = (await ok(null, 'POST', `/public/events/${two.slug}/register`, { team_name: '', people: [{ name: 'nia', email: 'nia@example.com' }], answers: {}, idem: randomUUID() })).tickets[0].code; const hit = await ok('pres', 'POST', `/events/${two.id}/checkin`, { code: tk }); assert.equal(hit.nth, 2); assert.equal(hit.email, undefined)
 })
+test('voting on an idea: one each, nothing says who voted what, and no result until it ends', async () => {
+  const e = await ok('mem', 'POST', '/events', { title: 'Idea', team: 'design', checklist: false }), u = '/events/' + e.id, poll = (who = 'pres') => ok(who, 'GET', u + '/poll')
+  assert.ok((await ok('lead', 'GET', '/today')).votes.some((x: Row) => x.id == e.id)); await no(403, 'vol', 'POST', u + '/vote', { yes: true }); await no(403, 'vol', 'GET', u + '/poll')
+  await ok('lead', 'POST', u + '/vote', { yes: false }); await no(409, 'lead', 'POST', u + '/vote', { yes: true }); assert.ok(!(await ok('lead', 'GET', '/today')).votes.some((x: Row) => x.id == e.id))
+  let r = await Promise.all([1, 2, 3].map(() => call('mem', 'POST', u + '/vote', { yes: true }))); assert.deepEqual(r.map(x => x.s).sort(), [200, 409, 409], 'three quick taps are one vote')
+  await no(409, 'pres', 'POST', u + '/poll', { to: 'end' }); let p = await poll(); assert.equal(p.count, 2); assert.equal(p.voted, false); assert.ok(!('yes' in p) && !('no' in p), 'totals stay hidden, even from the president')
+  await ok('pres', 'POST', u + '/vote', { yes: true }); await no(403, 'lead', 'POST', u + '/poll', { to: 'end' }); assert.ok(!('yes' in await poll()))
+  assert.ok(!JSON.stringify(await db.all('select action from history')).toLowerCase().includes('voted')); assert.deepEqual(Object.keys((await db.one('select * from voted limit 1'))!).sort(), ['event_id', 'user_id'])
+  await ok('pres', 'POST', u + '/poll', { to: 'end' }); p = await poll('mem'); assert.deepEqual([p.open, p.yes, p.no, p.count], [false, 2, 1, 3]); assert.equal((await db.all('select 1 from voted where event_id=$1', [e.id])).length, 0)
+  await no(409, 'lead', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/poll', { to: 'again' }); p = await poll(); assert.deepEqual([p.open, p.count], [true, 0])
+  // sending it for approval ends the vote, and one or two votes never show
+  await ok('mem', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/move', { to: 'proposed' }); p = await poll(); assert.equal(p.open, false); assert.ok(!('yes' in p)); await no(409, 'lead', 'POST', u + '/vote', { yes: true })
+  await ok('pres', 'DELETE', u); assert.equal((await db.all('select 1 from polls where event_id=$1', [e.id])).length, 0)
+})

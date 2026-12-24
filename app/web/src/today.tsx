@@ -7,8 +7,9 @@ export function todo(d: Row): Row[] {
   const wait = d.waiting.map((w: Row) => ({ key: w.kind + w.id, title: w.title, sub: LINK[w.kind][1], href: LINK[w.kind][0] + w.id, v: .75 }))
   const mine = d.tasks.map((t: Row) => ({ key: 't' + t.id, title: t.title, sub: due(t.due)?.text ?? 'No deadline', late: due(t.due)?.late, href: '/app/work?task=' + t.id, v: STATUS[t.status][1], task: t }))
   const chat = d.interviews.map((a: Row) => ({ key: 'i' + a.id, title: 'Interview ' + a.name, sub: when(a.interview_at) + (a.interview_place ? ', ' + a.interview_place : ''), href: '/app/people/recruiting?applicant=' + a.id, v: .5 }))
+  const votes = d.votes.map((e: Row) => ({ key: 'v' + e.id, title: e.title, sub: 'Vote on this idea', href: '/app/events/' + e.id, v: .1 }))
   const soon = mine.filter((m: Row) => m.task.due && +new Date(m.task.due) < Date.now() + 864e5), rest = mine.filter((m: Row) => !soon.includes(m))
-  return [...soon, ...wait, ...chat, ...rest]
+  return [...soon, ...wait, ...chat, ...votes, ...rest]
 }
 export function Today() {
   const c = useClub(), q = useApi('/today')

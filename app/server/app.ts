@@ -337,6 +337,8 @@ export function createApp(db: Db, o: Opts) {
         ...(can(u, 'tasks.manage') ? await db.all(`select 'task' kind,id,title from tasks where status='review' and ($1 or team=$2) and assignee is distinct from $3 order by id`, [u.all_teams, u.team, id]) : []),
         ...(can(u, 'post.write') && (u.all_teams || u.team == 'content') ? await db.all(`select 'content' kind,id,title from content where stage='review' and not exists(select 1 from events e where e.id=event_id and e.status='cancelled') order by post_at nulls last,id`) : []),
       ],
+      // ideas they haven't voted on yet
+      votes: v ? await db.all(`select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`, [id]) : [],
       applications: await n(can(u, 'recruit.view'), `select count(*)::int n from applicants a where stage='new' and ${APPL}`, applArgs(u)),
       messages: await n(can(u, 'outbox.send'), `select count(*)::int n from outbox where status='waiting'${can(u, 'people.manage') ? '' : " and body not like '%/app/invite/%'"}`),
       interviews: await db.all(`select id,name,interview_at,interview_place from applicants where interviewer=$1 and stage='interview' order by interview_at`, [id]),
@@ -504,6 +506,35 @@ export function createApp(db: Db, o: Opts) {
     })
     return c.json({ ok: true })
   })
+  // ---------- voting on an idea. Votes are never logged, and the totals stay hidden until it ends, so nobody can work out who voted what by watching them move.
+  const FEW = 3
+  const endVote = async (q: Q, id: number) => { await q.all('update polls set closed=true where event_id=$1', [id]); await q.all('delete from voted where event_id=$1', [id]) }
+  const idea = async (q: Q, c: C) => { club(c); need(await q.one('select 1 from events where id=$1 for update', [num(c)]), 'That event'); return { e: await event(q, num(c)), p: await q.one('select * from polls where event_id=$1', [num(c)]) } }
+  const calls = (u: User, e: Row) => runs(u, e) || can(u, 'events.approve')
+  api.get('/events/:id/poll', async c => {
+    const u = club(c), e = await event(db, num(c)), p = await db.one('select * from polls where event_id=$1', [e.id]), count = p ? p.yes + p.no : 0, open = e.status == 'draft' && !p?.closed, show = !open && count >= FEW
+    return c.json({ open, count, few: FEW, voted: !!(await db.one('select 1 from voted where event_id=$1 and user_id=$2', [e.id, u.id])), can: calls(u, e) && e.status == 'draft', ...(show ? { yes: p!.yes, no: p!.no } : {}),
+      of: Math.max(count, (await db.one(`select count(*)::int n from users u join roles r on r.id=u.role where u.active and (r.rank<=1 or r.caps @> '"club.view"')`))!.n) })
+  })
+  api.post('/events/:id/vote', async c => {
+    const u = club(c), { yes } = await body(c, z.strictObject({ yes: z.boolean() }))
+    await db.tx(async q => {
+      const { e, p } = await idea(q, c); if (e.status != 'draft' || p?.closed) fail(409, 'Voting has ended on this one.')
+      if (!(await q.one('insert into voted(event_id,user_id) values($1,$2) on conflict do nothing returning 1 ok', [e.id, u.id]))) fail(409, 'You’ve already voted. It can’t be changed, because nobody knows which vote is yours.')
+      await q.all('insert into polls(event_id,yes,no) values($1,$2,$3) on conflict(event_id) do update set yes=polls.yes+$2,no=polls.no+$3', [e.id, yes ? 1 : 0, yes ? 0 : 1])
+    }); return c.json({ ok: true })
+  })
+  api.post('/events/:id/poll', async c => {
+    const u = club(c), { to } = await body(c, z.strictObject({ to: z.enum(['end', 'again']) }))
+    await db.tx(async q => {
+      const { e, p } = await idea(q, c); if (!calls(u, e)) fail(403, 'Whoever runs this event, or someone who approves events, can do that.')
+      if (e.status != 'draft') fail(409, 'This idea has already moved on.')
+      if (to == 'end') { if (p?.closed) return; if (!p || p.yes + p.no < FEW) fail(409, `Wait for at least ${FEW} votes. With fewer, people could guess who said what.`); await endVote(q, e.id) }
+      // starting again throws the old votes away: adding to an ended vote would show exactly what the new ones were
+      else { if (p && !p.closed) fail(409, 'Voting is still going.'); await q.all('delete from polls where event_id=$1', [e.id]); await q.all('delete from voted where event_id=$1', [e.id]) }
+      await log(q, u, `${to == 'end' ? 'Ended' : 'Restarted'} the vote on “${e.title}”`, 'event', e.id)
+    }); return c.json({ ok: true })
+  })
   api.post('/events/:id/move', async c => {
     const u = c.var.u, id = num(c), { to } = await body(c, z.strictObject({ to: z.enum(Object.keys(MOVES) as [string, ...string[]]) }))
     await db.tx(async q => {
@@ -514,6 +545,7 @@ export function createApp(db: Db, o: Opts) {
       const missing = gaps(e).filter(g => ['A one-line summary', 'A date', 'A place', 'Number of seats'].includes(g))
       if (['open', 'live'].includes(to) && missing.length) fail(409, `Still missing: ${missing.join(', ').toLowerCase()}.`)
       await q.all('update events set status=$2 where id=$1', [id, to])
+      if (e.status == 'draft' && to != 'draft') await endVote(q, id)
       if (to == 'cancelled' && e.status != 'done') for (const a of await q.all('select name,email from attendees where event_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `Cancelled: ${e.title}`, body: `Hi ${a.name},\n\n${e.title} isn’t happening any more. We’re sorry. You don’t need to do anything.` })
       if (to == 'open') await promote(q, id, o.site)
       // an approved event gets its social media posts planned, for the Content Desk to fill in
