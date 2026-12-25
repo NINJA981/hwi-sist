@@ -93,7 +93,8 @@ const EVENT = `select e.*, t.name team_name, l.name lead_name,
  (select count(*)::int from event_crew c where c.event_id=e.id) crew_count,
  (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='confirmed') seats,
  (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='waitlisted') waiting,
- (select count(*)::int from attendees a where a.event_id=e.id and active and checked_in_at is not null) arrived
+ (select count(*)::int from attendees a where a.event_id=e.id and active and checked_in_at is not null) arrived,
+ coalesce((select p.closed from polls p where p.event_id=e.id),false) vote_ended
  from events e left join teams t on t.id=e.team left join users l on l.id=e.lead_id`
 /** Whole events that came inside a list, with real dates again. */
 const whole = (l: Row[]) => dated(l, 'starts_at', 'ends_at', 'opens_at', 'closes_at', 'created_at', 'reminded_at')
@@ -499,7 +500,8 @@ export function createApp(db: Db, o: Opts) {
   // every scan asks this, so the event and whether they're on its crew come in one question
   const door = async (c: C) => { const { on_, ...e } = need(await db.one(`with z as (${EVENT} where e.id=$1) select z.*,exists(select 1 from event_crew where event_id=$1 and user_id=$2) on_ from z`, [num(c), c.var.u.id]), 'That event'); if (!runs(c.var.u, e) && !on_) fail(403, 'You’re not on the crew for this event.'); return e as Row }
   const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
-  api.get('/events', async c => c.json((await db.all(EVENT + ` where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2) order by e.starts_at desc nulls first,e.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
+  api.get('/events', async c => c.json((await db.all(`with z as (${EVENT} where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2))
+    select z.*,$1 and z.status='draft' and not z.vote_ended and not exists(select 1 from voted v where v.event_id=z.id and v.user_id=$2) to_vote from z order by z.starts_at desc nulls first,z.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
   api.post('/events', async c => {
     const u = c.var.u; must(u, 'events.propose'); const { checklist: start = true, ...b } = await body(c, Ev.extend({ checklist: z.boolean().optional() })); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
     if (b.team) mustTeam(u, b.team)
@@ -592,6 +594,8 @@ export function createApp(db: Db, o: Opts) {
       const skip = can(u, 'override') && runs(u, e) && to != e.status
       if (!cap && !skip) fail(409, 'This event has already moved on. Refresh to see where it is.')
       if (!skip && (cap == 'events.manage' ? !runs(u, e) : !can(u, cap))) fail(403, 'Your role can’t make that change.')
+      // the crew votes on the idea, whoever runs it sees the result and decides, and only then does it go for approval
+      if (e.status == 'draft' && to == 'proposed' && !e.vote_ended) fail(409, `The crew votes on this first. Once at least ${FEW} people have voted, end the vote to see the result, then send it.`)
       const missing = gaps(e).filter(g => ['A one-line summary', 'A date', 'A place', 'Number of seats'].includes(g))
       if (['open', 'live'].includes(to) && missing.length) fail(409, `Still missing: ${missing.join(', ').toLowerCase()}.`)
       await q.all('update events set status=$2 where id=$1', [id, to])
