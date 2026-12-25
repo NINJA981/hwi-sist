@@ -469,3 +469,13 @@ test('a cancelled ticket is never let in, and one that’s in can’t be given b
   for (let i = 0; i < 6; i++) { const k = await reg('race' + i), scan = () => call('pres', 'POST', `/events/${e.id}/checkin`, { code: k }), back = () => call(null, 'POST', `/public/ticket/${k}/cancel`, {}), [x, y] = await Promise.all(i % 2 ? [scan(), back()] : [back(), scan()].reverse() as any) as any
     const t = await db.one('select active,checked_in_at is not null came,(select count(*)::int from visits v where v.attendee_id=a.id) visits from attendees a where code=$1', [k]); assert.equal(t!.came, !!x.d.ok); assert.equal(t!.came && !t!.active, false); assert.equal(t!.visits, t!.came ? 1 : 0); assert.ok(x.d.ok || y.s == 200) }
 })
+
+test('free plan mode is on until the club turns on quick refreshing', async () => {
+  const e = await openEvent(5), k = (await call(null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [{ name: 'Pace', email: 'pace@example.com' }], answers: {}, idem: randomUUID() })).d.tickets[0].code
+  const fast = async () => [(await call('pres', 'GET', '/me')).d.fast, (await call(null, 'GET', `/public/ticket/${k}/day`)).d.fast, (await call(null, 'GET', '/public/live/' + e.slug)).d.fast]
+  assert.deepEqual(await fast(), [false, false, false]); assert.equal((await call('mem', 'PATCH', '/settings', { fast: true })).s, 403)
+  assert.equal((await call('pres', 'PATCH', '/settings', { fast: true })).s, 200); assert.deepEqual(await fast(), [true, true, true])
+  assert.equal((await call('pres', 'PATCH', '/settings', { fast: false })).s, 200); assert.deepEqual(await fast(), [false, false, false])
+  assert.equal((await call('mem', 'GET', `/events/${e.id}/door`)).s, 403); assert.equal((await call('pres', 'PUT', `/events/${e.id}/crew`, [{ user_id: ids.mem, job: 'Door' }])).s, 200)
+  const d = await call('mem', 'GET', `/events/${e.id}/door`); assert.equal(d.s, 200, 'on the crew now'); assert.equal((await call('mem', 'GET', '/events/999999/door')).s, 404)
+})

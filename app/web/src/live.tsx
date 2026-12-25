@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Busy, Copy, Empty, Fold, Form, Load, Panel, Ring, Sure, act, local, plural, time, toast, useApi, useClub, when, type Row } from './ui'
+import { Busy, Copy, Empty, Fold, Form, Load, Panel, Ring, Sure, Updated, act, local, plural, time, toast, useApi, useClub, when, type Row } from './ui'
 import { Agenda, count, left, useNow } from './clock'
 import { pic } from './draw'
 
@@ -13,9 +13,9 @@ export function fromPage(e: Row): Row[] {
   return out.map((s, i) => ({ ...s, ends_at: out[i + 1] && +new Date(out[i + 1].starts_at) - +new Date(s.starts_at) < 432e5 && out[i + 1].starts_at != s.starts_at ? out[i + 1].starts_at : null }))
 }
 export function LiveTab({ e }: { e: Row }) {
-  const b = `/events/${e.id}/live`, q = useApi(b, 10000), now = useNow(q.data?.now), [edit, setEdit] = useState<Row[] | null>(null), put = (v: Row, said?: string) => act(b, 'PATCH', v, said), url = location.origin + '/live/' + e.slug
+  const b = `/events/${e.id}/live`, q = useApi(b, useClub().fast ? 1e4 : 6e4), now = useNow(q.data?.now), [edit, setEdit] = useState<Row[] | null>(null), put = (v: Row, said?: string) => act(b, 'PATCH', v, said), url = location.origin + '/live/' + e.slug
   return <Load q={q}>{d => { const c = count(d, now), page = fromPage(e)
-    return <><section className="next"><Ring v={c ? .7 : 0} size={96} /><div><h2>{c ? `${c.label} ${left(c.to - now)}` : 'Nothing is being counted down'}</h2><p>{plural(d.arrived, 'person', 'people')} here. {d.agenda.length ? '' : 'Add the run of the day below to start the countdowns.'}</p></div><div className="acts"><a className="btn" href={'/live/' + e.slug} target="_blank">Open the big screen</a><Copy text={url}>Copy its link</Copy></div></section>
+    return <><Updated at={q.at} part={b} /><section className="next"><Ring v={c ? .7 : 0} size={96} /><div><h2>{c ? `${c.label} ${left(c.to - now)}` : 'Nothing is being counted down'}</h2><p>{plural(d.arrived, 'person', 'people')} here. {d.agenda.length ? '' : 'Add the run of the day below to start the countdowns.'}</p></div><div className="acts"><a className="btn" href={'/live/' + e.slug} target="_blank">Open the big screen</a><Copy text={url}>Copy its link</Copy></div></section>
       {['draft', 'proposed'].includes(e.status) && <p className="hint">The big screen starts working once the event is approved.</p>}
       <div className="cols"><div>
         <section><h2>On the big screen</h2><div className="chips">{SCENE.map(([k, n]) => <button key={k} aria-pressed={d.scene == k} onClick={() => put({ scene: k })}>{n}</button>)}</div></section>
@@ -37,9 +37,9 @@ function RunSheet({ init, save }: { init: Row[]; save: (l: Row[]) => any }) {
 }
 
 export function JudgeTab({ e }: { e: Row }) {
-  const c = useClub(), b = `/events/${e.id}`, q = useApi(b + '/judging', 15000), [win, setWin] = useState(false), [crit, setCrit] = useState<Row[] | null>(null), [open, setOpen] = useState<number | null>(null)
+  const c = useClub(), b = `/events/${e.id}`, q = useApi(b + '/judging', c.fast ? 15e3 : 6e4), [win, setWin] = useState(false), [crit, setCrit] = useState<Row[] | null>(null), [open, setOpen] = useState<number | null>(null)
   return <Load q={q}>{d => { const P: Row[] = d.projects, won = P.filter(p => p.award_pos).sort((x, y) => x.award_pos - y.award_pos), nextUp = won[won.length - d.revealed - 1], see = P.find(p => p.id == open), ready = P.filter(p => p.publish && !p.shown).length, scored = P.some(p => p.given.length) || d.judges.some((j: Row) => j.done)
-    return <><section className="next flat"><Ring v={P.length && d.judges.length ? d.judges.reduce((n: number, j: Row) => n + j.done, 0) / (P.length * d.judges.length) : 0} size={96} /><div><h2>{d.open ? 'Judging is open' : 'Judging is closed'}</h2><p>{plural(P.length, 'project')}, {plural(d.judges.length, 'judge')}.</p></div><div className="acts"><Busy disabled={!d.open && (!P.length || !d.judges.length)} run={() => act(b + '/judging', 'PATCH', { open: !d.open }, d.open ? 'Closed. Scores are locked.' : 'Open. Judges can score now.')}>{d.open ? 'Close judging' : 'Open judging'}</Busy></div></section>
+    return <><Updated at={q.at} part={b + '/judging'} /><section className="next flat"><Ring v={P.length && d.judges.length ? d.judges.reduce((n: number, j: Row) => n + j.done, 0) / (P.length * d.judges.length) : 0} size={96} /><div><h2>{d.open ? 'Judging is open' : 'Judging is closed'}</h2><p>{plural(P.length, 'project')}, {plural(d.judges.length, 'judge')}.</p></div><div className="acts"><Busy disabled={!d.open && (!P.length || !d.judges.length)} run={() => act(b + '/judging', 'PATCH', { open: !d.open }, d.open ? 'Closed. Scores are locked.' : 'Open. Judges can score now.')}>{d.open ? 'Close judging' : 'Open judging'}</Busy></div></section>
       <div className="cols"><div>
         <section><h2>Projects, best first{ready > 0 && <button className="link" onClick={async () => { const r: any = await act(b + '/projects/show', 'POST'); if (r) toast(`${plural(r.shown, 'project')} on the showcase.`) }}>Show {ready} on the site</button>}</h2><ul className="rows">{P.map(p => <li key={p.id}><button onClick={() => setOpen(p.id)}><Ring v={(p.score ?? 0) / 100} /><b>{p.title}</b><span>{p.team_name}</span><span>{p.award || (p.shown ? 'On the site' : '')}</span><strong>{p.score ?? 'No score'}</strong></button></li>)}</ul>{!P.length && <Empty>No projects yet. Teams hand them in from their tickets once you allow it on the Live tab.</Empty>}
           <div className="acts"><Busy className="btn line" run={async () => { const r: any = await act(b + '/projects/fill', 'POST'); if (r) toast(r.added ? `Added ${plural(r.added, 'team')}.` : 'Every team that came is already here.') }}>Add teams that didn’t hand anything in</Busy></div></section>

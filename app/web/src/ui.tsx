@@ -30,6 +30,9 @@ export const useOpen = (key: string): [number | null, (id: number | null) => voi
 // ---------- server
 let version = 0; const vs = new Set<() => void>()
 export const refresh = () => { version++; vs.forEach(f => f()) }
+const loads = new Set<{ path: string; load: () => Promise<unknown> }>()
+/** Asks again for one part of the screen instead of all of it. */
+export const reload = (start: string) => Promise.all([...loads].filter(l => l.path.startsWith(start)).map(l => l.load()))
 // Only changes carry x-hwi. A plain read matches what the page's <link rel=preload> already asked for, so it isn't asked twice.
 export async function api<T = any>(path: string, method = 'GET', body?: unknown, extra: Record<string, string> = {}): Promise<T> {
   let r: Response
@@ -41,18 +44,18 @@ export async function api<T = any>(path: string, method = 'GET', body?: unknown,
 }
 export function useApi<T = any>(path: string | null, every = 0) {
   const v = useSyncExternalStore(f => (vs.add(f), () => { vs.delete(f) }), () => version)
-  const [s, set] = useState<{ path: string | null; data?: T; error?: string }>({ path })
+  const [s, set] = useState<{ path: string | null; data?: T; error?: string; at?: number }>({ path })
   useEffect(() => {
     if (!path) return; let on = true, at = 0, again: any = 0
-    const load = () => { at = Date.now(); api<T>(path).then(data => on && set({ path, data }), e => {
+    const load = () => { at = Date.now(); return api<T>(path).then(data => { if (on) set({ path, data, at: Date.now() }) }, e => {
       if (!on) return; set(o => o.path == path && o.data ? o : { path, error: e.status == 429 ? 'It’s busy right now. This page will open by itself in a moment.' : e.message })
       // everyone in the hall opened it at once: come back at a random moment, so they don't all return together
       if (e.status == 429) { clearTimeout(again); again = setTimeout(load, 5000 + Math.random() * 15000) }
     }) }
-    load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
+    const me = { path, load }; loads.add(me); load(); const t = every ? setInterval(() => document.hidden || load(), every) : 0
     // nothing is asked while the page is hidden, so catch up as soon as someone looks again
-    const back = () => { if (every && !document.hidden && Date.now() - at >= Math.min(every, 1e4)) load() }; document.addEventListener('visibilitychange', back)
-    return () => { on = false; clearInterval(t); clearTimeout(again); document.removeEventListener('visibilitychange', back) }
+    const back = () => { if (every && !document.hidden && Date.now() - at >= Math.min(every, every > 3e4 ? 3e4 : 1e4)) load() }; document.addEventListener('visibilitychange', back)
+    return () => { on = false; loads.delete(me); clearInterval(t); clearTimeout(again); document.removeEventListener('visibilitychange', back) }
   }, [path, v, every])
   return s.path == path ? s : { path } as typeof s
 }
@@ -71,7 +74,7 @@ export function Toasts() {
 }
 
 // ---------- who's here
-export type Club = { me: Row; demo: boolean; email: boolean; term: string; caps: Record<string, string>; teams: Row[]; roles: Row[]; people: Row[]; events: Row[] }
+export type Club = { me: Row; demo: boolean; email: boolean; fast: boolean; term: string; caps: Record<string, string>; teams: Row[]; roles: Row[]; people: Row[]; events: Row[] }
 export const ClubCtx = createContext<Club>(null as any)
 export const useClub = () => { const c = useContext(ClubCtx); return { ...c, top: c.me.rank <= 1, can: (k: string) => c.me.caps.includes(k) as boolean, team: (id?: string | null) => c.teams.find(t => t.id == id), person: (id?: number | null) => c.people.find(p => p.id == id) } }
 
@@ -84,6 +87,8 @@ export const Load = ({ q, children }: { q: { data?: any; error?: string }; child
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>
 export const Head = ({ title, children, name }: { title: string; children?: ReactNode; name?: string }) => { useEffect(() => { document.title = `${title} · HWI SIST` }, [title]); return <header className="head"><h1 style={name ? { viewTransitionName: name } : undefined}>{title}</h1>{children && <div className="acts">{children}</div>}</header> }
 export function Busy({ run, children, className = 'btn', ...p }: { run: () => any; children: ReactNode; className?: string; disabled?: boolean; title?: string }) { const [b, set] = useState(false); return <button type="button" {...p} className={className} disabled={b || p.disabled} onClick={async () => { set(true); try { await run() } finally { set(false) } }}>{children}</button> }
+/** How old the screen is, with a way to ask now. On the free plan screens refresh rarely by themselves. */
+export const Updated = ({ at, part }: { at?: number; part: string }) => at ? <p className="sub updated noprint"><span>Updated {time(new Date(at).toISOString())}</span><Busy className="link" run={() => reload(part)}>Refresh</Busy></p> : null
 /** Asks again in place, so nothing is removed with one tap and no browser pop-up is needed. */
 export function Sure({ ask, children, run, className = 'btn line' }: { ask: string; children: ReactNode; run: () => any; className?: string }) {
   const [on, set] = useState(false)

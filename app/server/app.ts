@@ -355,9 +355,9 @@ export function createApp(db: Db, o: Opts) {
   /** A list only some may see. Anyone else gets an empty one, and the database isn't even asked. */
   const only = (ok: boolean, sql: string) => ok ? list(sql) : `'[]'::json`
   api.get('/me', async c => {
-    const u = c.var.u, v = can(u, 'club.view'), r = (await db.one(`select ${kept('term')} term,${list('select * from teams order by pos,id')} teams,${list('select id,name,rank from roles order by rank,name')} roles,
+    const u = c.var.u, v = can(u, 'club.view'), r = (await db.one(`select ${kept('term')} term,${kept('fast')} fast,${list('select * from teams order by pos,id')} teams,${list('select id,name,rank from roles order by rank,name')} roles,
       ${only(v, 'select u.id,u.name,u.team,u.title,u.role,r.rank from users u join roles r on r.id=u.role where u.active order by u.name')} people,${only(v, `select id,title,status from events where status not in('cancelled') order by id desc limit 100`)} events`))!
-    return c.json({ me: u, demo: !!o.demo, email: !!o.send, term: r.term ?? undefined, caps: CAPS, teams: r.teams, roles: r.roles, people: v ? r.people : [{ id: u.id, name: u.name, team: u.team, title: u.title }], events: r.events })
+    return c.json({ me: u, demo: !!o.demo, email: !!o.send, fast: r.fast === true, term: r.term ?? undefined, caps: CAPS, teams: r.teams, roles: r.roles, people: v ? r.people : [{ id: u.id, name: u.name, team: u.team, title: u.title }], events: r.events })
   })
 
   // the first-time welcome, seen once per person on any device
@@ -496,7 +496,8 @@ export function createApp(db: Db, o: Opts) {
     if ((e.team_max ?? 1) < (e.team_min ?? 1)) fail(400, 'The biggest team can’t be smaller than the smallest.')
   }
   const crewOn = async (u: User, id: number) => !!(await db.one('select 1 from event_crew where event_id=$1 and user_id=$2', [id, u.id]))
-  const door = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e) && !(await crewOn(c.var.u, e.id))) fail(403, 'You’re not on the crew for this event.'); return e }
+  // every scan asks this, so the event and whether they're on its crew come in one question
+  const door = async (c: C) => { const { on_, ...e } = need(await db.one(`with z as (${EVENT} where e.id=$1) select z.*,exists(select 1 from event_crew where event_id=$1 and user_id=$2) on_ from z`, [num(c), c.var.u.id]), 'That event'); if (!runs(c.var.u, e) && !on_) fail(403, 'You’re not on the crew for this event.'); return e as Row }
   const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
   api.get('/events', async c => c.json((await db.all(EVENT + ` where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2) order by e.starts_at desc nulls first,e.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
   api.post('/events', async c => {
@@ -909,10 +910,10 @@ export function createApp(db: Db, o: Opts) {
   api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {
-    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20) })).max(40), certificate: CertDesign }).partial())
+    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), fast: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20) })).max(40), certificate: CertDesign }).partial())
     if (!Object.keys(b).length) fail(400, 'Nothing to change.')
-    for (const [k, v] of Object.entries(b)) { must(u, k == 'term' || k == 'checklist' ? 'settings.manage' : k == 'certificate' ? 'certificates.issue' : 'recruit.decide'); await db.all('update settings set value=$2 where key=$1', [k, JSON.stringify(v)]) }
-    await log(db, u, b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })
+    for (const [k, v] of Object.entries(b)) { must(u, ['term', 'checklist', 'fast'].includes(k) ? 'settings.manage' : k == 'certificate' ? 'certificates.issue' : 'recruit.decide'); await db.all('insert into settings(key,value) values($1,$2) on conflict(key) do update set value=$2', [k, JSON.stringify(v)]) }
+    await log(db, u, b.fast !== undefined ? b.fast ? 'Turned on quick refreshing' : 'Turned off quick refreshing, to stay inside the free plan' : b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })
   })
   const Caps = z.array(z.enum(Object.keys(CAPS) as [string, ...string[]]))
   const ranks = z.number().int().min(2).max(5)
