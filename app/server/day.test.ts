@@ -21,7 +21,7 @@ let n = 0
 /** A live event with these teams checked in. Returns the first ticket code of each. */
 async function liveEvent(teams: string[][], x: object = {}) {
   const e = await ok('pres', 'POST', '/events', { title: 'Hack ' + ++n, summary: 's', starts_at: soon(48), place: 'Hall', capacity: 50, team: 'events', team_min: 1, team_max: 4, opens_at: soon(-1), closes_at: soon(24), checklist: false, ...x })
-  for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
+  await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
   const t: string[] = []
   for (const l of teams) { const r = await ok(null, 'POST', `/public/events/${e.slug}/register`, { team_name: 'Team ' + l[0], people: l.map(p => ({ name: p, email: p + '@example.com' })), answers: {}, idem: randomUUID() }); t.push(r.tickets[0].code); for (const k of r.tickets) await ok('pres', 'POST', `/events/${e.id}/checkin`, { code: k.code }) }
   await ok('pres', 'POST', `/events/${e.id}/move`, { to: 'live' }); return { e, t }
@@ -60,7 +60,7 @@ test('content: pictures are Google Drive links and nothing else', async () => {
 test('content: approving an event plans its posts, and they follow it when it moves', async () => {
   const e = await ok('pres', 'POST', '/events', { title: 'Planned', summary: 's', starts_at: '2099-05-20T12:30:00Z', ends_at: '2099-05-21T12:30:00Z', place: 'Hall', capacity: 5, team: 'events', checklist: false })
   const mine = async () => (await ok('mem', 'GET', '/content')).list.filter((p: Row) => p.event_id == e.id)
-  assert.equal((await mine()).length, 0); for (const to of ['proposed', 'approved']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
+  assert.equal((await mine()).length, 0); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
   let l = await mine(); assert.equal(l.length, 8); const by = (t: string) => l.find((p: Row) => p.title == t)
   assert.equal(new Date(by('It’s tomorrow').post_at).toISOString(), '2099-05-19T12:30:00.000Z', '6 pm in India the day before'); assert.equal(new Date(by('The winners').post_at).toISOString(), '2099-05-22T06:30:00.000Z', 'counted from the end')
   await ok('mem', 'PATCH', '/content/' + by('Announce it').id, { post_at: '2099-05-01T10:00:00Z' })
@@ -151,7 +151,7 @@ test('my HWI: the link goes to the email only, and shows only that person', asyn
   assert.equal((await db.one(`select count(*)::int n from outbox where email='nobody@example.com'`))!.n, 0); const link = (await db.one(`select body from outbox where email='nia@example.com' order by id desc limit 1`))!.body.match(/\/my\/(\S+)/)[1]
   const d = await ok(null, 'GET', '/public/my/' + link); assert.equal(d.went.length, 1); assert.equal(d.went[0].title, e.title); assert.equal(d.went[0].came, true); assert.equal(d.went[0].mates, 1); assert.ok(!JSON.stringify(d).includes('oli'))
   await no(404, null, 'GET', '/public/my/wrong'); await ok(null, 'POST', '/public/my', { email: 'nia@example.com' }); assert.equal((await db.one(`select count(*)::int n from passes where email='nia@example.com'`))!.n, 1, 'asking again right away sends nothing')
-  const two = await ok('pres', 'POST', '/events', { title: 'Second', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
+  const two = await ok('pres', 'POST', '/events', { title: 'Second', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [two.id]); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
   const tk = (await ok(null, 'POST', `/public/events/${two.slug}/register`, { team_name: '', people: [{ name: 'nia', email: 'nia@example.com' }], answers: {}, idem: randomUUID() })).tickets[0].code; const hit = await ok('pres', 'POST', `/events/${two.id}/checkin`, { code: tk }); assert.equal(hit.nth, 2); assert.equal(hit.email, undefined)
 })
 test('voting on an idea: one each, nothing says who voted what, and no result until it ends', async () => {
@@ -165,7 +165,11 @@ test('voting on an idea: one each, nothing says who voted what, and no result un
   await ok('pres', 'POST', u + '/poll', { to: 'end' }); p = await poll('mem'); assert.deepEqual([p.open, p.yes, p.no, p.count], [false, 2, 1, 3]); assert.equal((await db.all('select 1 from voted where event_id=$1', [e.id])).length, 0)
   await no(409, 'lead', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/poll', { to: 'again' }); p = await poll(); assert.deepEqual([p.open, p.count], [true, 0])
   // sending it for approval ends the vote, and one or two votes never show
-  await ok('mem', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/move', { to: 'proposed' }); p = await poll(); assert.equal(p.open, false); assert.ok(!('yes' in p)); await no(409, 'lead', 'POST', u + '/vote', { yes: true })
+  await ok('mem', 'POST', u + '/vote', { yes: true }); const listed = async (who: string) => (await ok(who, 'GET', '/events')).find((x: Row) => x.id == e.id)
+  assert.equal((await listed('mem')).to_vote, false, 'already voted'); assert.equal((await listed('lead')).to_vote, true); await no(409, 'pres', 'POST', u + '/move', { to: 'proposed' })
+  await ok('lead', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/vote', { yes: false }); await no(409, 'pres', 'POST', u + '/move', { to: 'proposed' }); assert.equal((await ok('pres', 'GET', u)).vote_ended, false)
+  await ok('pres', 'POST', u + '/poll', { to: 'end' }); assert.equal((await listed('lead')).to_vote, false); assert.equal((await ok('pres', 'GET', u)).vote_ended, true)
+  await ok('pres', 'POST', u + '/move', { to: 'proposed' }); p = await poll(); assert.deepEqual([p.open, p.yes, p.no], [false, 2, 1], 'the result goes along with it'); await no(409, 'lead', 'POST', u + '/vote', { yes: true })
   await ok('pres', 'DELETE', u); assert.equal((await db.all('select 1 from polls where event_id=$1', [e.id])).length, 0)
 })
 test('counters: one each across two phones, the last one goes once, and only for people who are here', async () => {

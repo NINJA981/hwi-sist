@@ -30,7 +30,7 @@ const soon = (h: number) => new Date(Date.now() + h * 36e5).toISOString()
 let n = 0
 async function openEvent(capacity: number, x: object = {}) {
   const e = (await call('pres', 'POST', '/events', { title: 'Event ' + ++n, summary: 's', starts_at: soon(48), place: 'Hall', capacity, team: 'events', opens_at: soon(-1), closes_at: soon(24), ...x })).d
-  for (const to of ['proposed', 'approved', 'open']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
+  await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved', 'open']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
   return e
 }
 const reg = (slug: string, emails: string[], team_name = '', idem = randomUUID(), answers = {}) => call(null, 'POST', `/public/events/${slug}/register`, { team_name, people: emails.map(e => ({ name: e, email: e + '@example.com' })), answers, idem })
@@ -106,7 +106,7 @@ test('the exported list can’t run formulas', async () => {
 })
 test('leads stay inside their own team; members can’t approve', async () => {
   const e = (await call('design', 'POST', '/events', { title: 'Design day', team: 'design' })).d
-  assert.equal((await call('tech', 'PATCH', `/events/${e.id}`, { title: 'Mine' })).s, 403); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'proposed' })).s, 200); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'approved' })).s, 403)
+  assert.equal((await call('tech', 'PATCH', `/events/${e.id}`, { title: 'Mine' })).s, 403); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'proposed' })).s, 409, 'the crew votes first'); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'proposed' })).s, 200); assert.equal((await call('design', 'POST', `/events/${e.id}/move`, { to: 'approved' })).s, 403)
   assert.equal((await call('design', 'POST', '/posts', { title: 'x', body: '', team: null, pinned: false })).s, 403); assert.equal((await call('mem', 'POST', '/posts', { title: 'x', body: '', team: 'design', pinned: false })).s, 403)
   const t = (await call('design', 'POST', '/tasks', { title: 'Poster', team: 'design', assignee: ids.mem })).d; assert.equal((await call('tech', 'PATCH', `/tasks/${t.id}`, { status: 'done' })).s, 403)
   assert.equal((await call('mem', 'PATCH', `/tasks/${t.id}`, { status: 'review' })).s, 200); assert.equal((await call('mem', 'PATCH', `/tasks/${t.id}`, { assignee: ids.pres })).s, 403); assert.equal((await call('vol', 'GET', `/tasks/${t.id}`)).s, 403)
@@ -241,7 +241,7 @@ test('a new event comes with the club checklist, and its due dates follow the ev
   assert.equal((await call('pres', 'POST', `/events/${bare.id}/checklist`, { titles: ['Book the venue', 'Announce it'] })).d.added, 2, 'only what was picked')
   assert.deepEqual((await call('pres', 'GET', `/events/${bare.id}/checklist`)).d.filter((i: any) => i.have).map((i: any) => i.title).sort(), ['Announce it', 'Book the venue'])
   // approved, then the date falls through: it can still be changed, or cleared until it's confirmed
-  for (const to of ['proposed', 'approved']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
+  await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved']) assert.equal((await call('pres', 'POST', `/events/${e.id}/move`, { to })).s, 200)
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { title: 'Checklist event, renamed', place: 'Hall 2' })).s, 200)
   assert.equal((await call('pres', 'PATCH', '/events/' + e.id, { days: [], starts_at: null, ends_at: null })).s, 200)
   const n = (await call('pres', 'GET', '/events/' + e.id)).d; assert.equal(n.starts_at, null); assert.equal(n.title, 'Checklist event, renamed')
