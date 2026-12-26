@@ -53,7 +53,8 @@ const ROLES: [string, string, number, boolean, string[]][] = [
 ]
 const TEAMS = [['content', 'Social Media & Content', '#2747f5', '#ffffff'], ['design', 'Design & Editing', '#dc2a12', '#ffffff'], ['tech', 'Technical', '#007d52', '#ffffff'], ['events', 'Event Management', '#7a2ff0', '#ffffff'], ['pr', 'Sponsorship & PR', '#ff7ab8', '#09090b']]
 
-/** What every event needs before it can happen and after it ends. Each new event gets these as tasks; Club, Settings changes the list.
+/** What every event needs before it can happen and after it ends. They become tasks once the event is approved; Club, Settings changes the list.
+ * approval: needed to get it approved, so it's added when the event is sent for approval.
  * before: days before the start it's due, negative for days after the end, null for no date. */
 /** The club's certificate design to start from. The name sits on its own line; {name} {event} {dates} {place} {note} {club} fill themselves in. */
 export const CERTIFICATE = {
@@ -67,8 +68,8 @@ export const CERTIFICATE = {
   signs: [] as { name: string; title: string; image: string }[],
 }
 export const CHECKLIST = [
-  { title: 'Write the event proposal', team: 'events', before: 30, notes: 'What it is, who it’s for, the format, the date, the place, a rough budget and who runs what. This is what gets the event approved.', steps: ['Purpose and audience', 'Format and schedule', 'Rough budget', 'Crew and who leads each part'] },
-  { title: 'Get permission from the college', team: 'events', before: 25, notes: 'A signed permission letter or circular from the department, and the faculty coordinator on board.', steps: ['Letter drafted', 'Signed by the HOD or dean', 'Faculty coordinator confirmed'] },
+  { title: 'Write the event proposal', team: 'events', before: 30, approval: true, notes: 'What it is, who it’s for, the format, the date, the place, a rough budget and who runs what. This is what gets the event approved.', steps: ['Purpose and audience', 'Format and schedule', 'Rough budget', 'Crew and who leads each part'] },
+  { title: 'Get permission from the college', team: 'events', before: 25, approval: true, notes: 'A signed permission letter or circular from the department, and the faculty coordinator on board.', steps: ['Letter drafted', 'Signed by the HOD or dean', 'Faculty coordinator confirmed'] },
   { title: 'Book the venue', team: 'events', before: 21, notes: 'Room, seats, projector, power points and Wi-Fi, for every day of the event.', steps: [] },
   { title: 'Ask for a budget', team: 'events', before: 21, notes: 'Add it under Money, tied to this event, so spending can be tracked.', steps: [] },
   { title: 'Reach out to sponsors and partners', team: 'pr', before: 21, notes: '', steps: [] },

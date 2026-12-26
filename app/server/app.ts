@@ -87,14 +87,22 @@ const answersFor = (qs: any[], given: Record<string, string> = {}, who: 'team' |
 
 export const gaps = (e: Row) => ([
   ['A one-line summary', e.summary], ['A date', e.starts_at], ['A place', e.place], ['Number of seats', e.capacity > 0],
-  ['The full description', e.about], ['Someone in charge', e.lead_id], ['Registration times', e.opens_at && e.closes_at], ['A crew', e.crew_count > 0],
+  ['About the event', e.about], ['Someone in charge', e.lead_id], ['Registration times', e.opens_at && e.closes_at], ['A crew', e.crew_count > 0],
 ] as [string, any][]).filter(g => !g[1]).map(g => g[0])
+/** What the board has to know before an event can go for approval. A date can wait; these can't. */
+export const needs = (e: Row) => gaps(e).filter(g => ['About the event', 'A place', 'Number of seats'].includes(g))
+/** Fewer votes than this and people could guess who said what. */
+const FEW = 3
+/** Until an event is approved its tasks stay on its own page, out of Work. soon: let through the ones its approval is waiting for. */
+const held = (soon = false) => `exists(select 1 from events h where h.id=tasks.event_id and h.status in('draft','proposed','cancelled')${soon ? ` and not(h.status='proposed' and tasks.approval)` : ''})`
+/** How many people can vote on an idea. */
+const VOTERS = `(select count(*)::int from users u join roles r on r.id=u.role where u.active and (r.rank<=1 or r.caps @> '"club.view"'))`
 const EVENT = `select e.*, t.name team_name, l.name lead_name,
  (select count(*)::int from event_crew c where c.event_id=e.id) crew_count,
  (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='confirmed') seats,
  (select coalesce(sum(size),0)::int from entries n where n.event_id=e.id and status='waitlisted') waiting,
  (select count(*)::int from attendees a where a.event_id=e.id and active and checked_in_at is not null) arrived,
- coalesce((select p.closed from polls p where p.event_id=e.id),false) vote_ended
+ coalesce((select p.closed and p.yes+p.no>=${FEW} from polls p where p.event_id=e.id),false) vote_ended
  from events e left join teams t on t.id=e.team left join users l on l.id=e.lead_id`
 /** Whole events that came inside a list, with real dates again. */
 const whole = (l: Row[]) => dated(l, 'starts_at', 'ends_at', 'opens_at', 'closes_at', 'created_at', 'reminded_at')
@@ -115,7 +123,7 @@ async function promote(q: Q, id: number, site: string) {
 }
 
 const MOVES: Record<string, Record<string, 'events.manage' | 'events.approve'>> = {
-  draft: { proposed: 'events.manage', cancelled: 'events.manage' },
+  draft: { proposed: 'events.approve', cancelled: 'events.manage' },
   proposed: { approved: 'events.approve', draft: 'events.approve' },
   approved: { open: 'events.manage', live: 'events.manage', cancelled: 'events.approve' },
   open: { live: 'events.manage', approved: 'events.manage', cancelled: 'events.approve' },
@@ -370,11 +378,12 @@ export function createApp(db: Db, o: Opts) {
   api.get('/today', async c => {
     const u = c.var.u, v = can(u, 'club.view'), one = (ok: boolean, sql: string) => ok ? `(${sql})` : '0'
     const r = (await db.one(`with who as (select $1::int,$2::boolean,$3::boolean,$4::text,$5::boolean,$6::boolean)
-      select ${list(`select id,title,status,priority,team,due,checks,event_id from tasks where assignee=$1 and status<>'done' order by due nulls last, case priority when 'high' then 0 when 'normal' then 1 else 2 end, id`)} tasks,
+      select ${list(`select id,title,status,priority,team,due,checks,event_id from tasks where assignee=$1 and status<>'done' and not ${held(true)} order by due nulls last, case priority when 'high' then 0 when 'normal' then 1 else 2 end, id`)} tasks,
       ${only(can(u, 'events.approve'), `select 'event' kind,id,title from events where status='proposed' order by id`)} w1,
       ${only(can(u, 'money.approve'), `select 'money' kind,id,title from money where status='pending' and ($5 or created_by is distinct from $1) order by id`)} w2,
       ${only(can(u, 'recruit.decide'), `select 'applicant' kind,id,name title from applicants where stage='proposed' order by id`)} w3,
-      ${only(can(u, 'tasks.manage'), `select 'task' kind,id,title from tasks where status='review' and ($3 or team=$4) and assignee is distinct from $1 order by id`)} w4,
+      ${only(can(u, 'tasks.manage'), `select 'task' kind,id,title from tasks where status='review' and ($3 or team=$4) and assignee is distinct from $1 and not ${held(true)} order by id`)} w4,
+      ${only(can(u, 'events.approve'), `select case when p.closed then 'decide' else 'voted' end kind,e.id,e.title from events e join polls p on p.event_id=e.id where e.status='draft' and p.yes+p.no>=case when p.closed then ${FEW} else greatest(${FEW},${VOTERS}) end order by e.id`)} w6,
       ${only(can(u, 'post.write') && (u.all_teams || u.team == 'content'), `select 'content' kind,id,title from content where stage='review' and not exists(select 1 from events e where e.id=event_id and e.status='cancelled') order by post_at nulls last,id`)} w5,
       ${only(v, `select e.id,e.title from events e where e.status='draft' and not exists(select 1 from polls p where p.event_id=e.id and p.closed) and not exists(select 1 from voted v where v.event_id=e.id and v.user_id=$1) order by e.id`)} votes,
       ${one(can(u, 'recruit.view'), `select count(*)::int from applicants a where stage='new' and ${APPL}`)} applications,
@@ -386,7 +395,7 @@ export function createApp(db: Db, o: Opts) {
       ${only(v, EVENT + ` where e.status in('approved','open','live') order by e.status='live' desc, e.starts_at nulls last limit 1`)} event`, [...applArgs(u), top(u), u.rank <= 3]))!
     const e = whole(r.event)[0]
     return c.json({
-      tasks: r.tasks, waiting: [...r.w1, ...r.w2, ...r.w3, ...r.w4, ...r.w5],
+      tasks: r.tasks, waiting: [...r.w1, ...r.w6, ...r.w2, ...r.w3, ...r.w4, ...r.w5],
       // ideas they haven't voted on yet
       votes: r.votes, applications: r.applications, messages: r.messages, interviews: dated(r.interviews, 'interview_at'), shifts: dated(r.shifts, 'starts_at'),
       meetings: dated(r.meetings, 'starts_at'), posts: dated(r.posts, 'created_at'), event: e ? { ...e, gaps: gaps(e) } : null,
@@ -416,7 +425,7 @@ export function createApp(db: Db, o: Opts) {
       `select * from (select 'event' kind,e.id,e.title||case when jsonb_array_length(e.days)>1 then ', '||coalesce(nullif(d->>'label',''),'day '||x.n) else '' end title,coalesce((d->>'starts_at')::timestamptz,e.starts_at) at,e.team
         from events e cross join lateral jsonb_array_elements(case when jsonb_array_length(e.days)>0 then e.days else '[{}]'::jsonb end) with ordinality x(d,n) where e.status not in('cancelled','draft')) v where at>=$1::timestamptz and at<$2::timestamptz`,
       `select 'meeting' kind,id,title,starts_at as at,team from meetings where starts_at>=$1::timestamptz and starts_at<$2::timestamptz and (case when jsonb_array_length(invited)>0 then invited @> to_jsonb($4::int) else not leads or $3 end)`,
-      `select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$4 and due>=$5 and due<=$6`,
+      `select 'task' kind,id,title,due as at,team from tasks where status<>'done' and assignee=$4 and due>=$5 and due<=$6 and not ${held(true)}`,
       `select 'interview' kind,id,name title,interview_at as at,first_team team from applicants where interviewer=$4 and stage='interview' and interview_at>=$1::timestamptz and interview_at<$2::timestamptz`,
       `select 'content' kind,id,title,post_at as at,'content' team from content where post_at>=$1::timestamptz and post_at<$2::timestamptz and not exists(select 1 from events e where e.id=event_id and e.status='cancelled')`,
     ].map((q, i) => list(q) + ' l' + i)}`, [r.data.from, r.data.to, u.rank <= 3, u.id, r.data.from.slice(0, 10), r.data.to.slice(0, 10)]))!
@@ -425,10 +434,11 @@ export function createApp(db: Db, o: Opts) {
   })
 
   // ---------- tasks
-  const Task = z.strictObject({ title: R(), notes: S(5000), status: z.enum(['todo', 'doing', 'review', 'done']), priority: z.enum(['low', 'normal', 'high']), team: Team, assignee: Id, due: z.iso.date().nullable(), checks: z.array(z.strictObject({ t: R(), d: z.boolean() })).max(50), event_id: Id, meeting_id: Id }).partial()
+  const Task = z.strictObject({ title: R(), notes: S(5000), status: z.enum(['todo', 'doing', 'review', 'done']), priority: z.enum(['low', 'normal', 'high']), team: Team, assignee: Id, due: z.iso.date().nullable(), checks: z.array(z.strictObject({ t: R(), d: z.boolean() })).max(50), event_id: Id, meeting_id: Id, approval: z.boolean() }).partial()
   const runsTask = (u: User, t: Row) => can(u, 'tasks.manage') && inTeam(u, t.team)
   const seeTask = async (u: User, id: number) => { const t = need(await db.one('select * from tasks where id=$1', [id]), 'That task'); if (!can(u, 'club.view') && t.assignee !== u.id) fail(403, 'That task isn’t yours.'); return t }
-  api.get('/tasks', async c => c.json(await db.all(`select t.*,u.name who,e.title event,(select count(*)::int from comments c where c.kind='task' and c.ref=t.id) talk from tasks t left join users u on u.id=t.assignee left join events e on e.id=t.event_id where ($1 or t.assignee=$2) and (t.status<>'done' or t.done_at>now()-interval '60 days') order by due nulls last,t.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])))
+  /** The Work board. With ?event= it's everything on that event, including what's still waiting for its approval. */
+  api.get('/tasks', async c => { const on = Number(c.req.query('event')) || null; return c.json(await db.all(`select t.*,u.name who,e.title event,(select count(*)::int from comments c where c.kind='task' and c.ref=t.id) talk from (select * from tasks where case when $3::int is null then not ${held()} else event_id=$3 end) t left join users u on u.id=t.assignee left join events e on e.id=t.event_id where ($1 or t.assignee=$2) and ($3::int is not null or t.status<>'done' or t.done_at>now()-interval '60 days') order by due nulls last,t.id desc`, [can(c.var.u, 'club.view'), c.var.u.id, on])) })
   api.post('/tasks', async c => {
     const u = club(c), b = await body(c, Task); if (!b.title) fail(400, 'title: This can’t be empty.')
     if (!runsTask(u, b)) { if (b.assignee !== u.id) fail(403, 'You can add tasks for yourself. A lead can assign them to others.'); if (b.team && b.team !== u.team) mustTeam(u, b.team) }
@@ -469,7 +479,7 @@ export function createApp(db: Db, o: Opts) {
   simple('sponsors', 'sponsors', 'the sponsor', z.strictObject({ name: R(), contact: S(), stage: z.enum(['idea', 'contacted', 'talking', 'agreed', 'received', 'declined']), amount: z.number().int().min(0).max(1e9), next_step: S(), note: S(5000), owner: Id }), 'sponsors.manage', 'x.id desc', 'sponsors.manage', false)
 
   // ---------- events
-  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page, remind: z.boolean() }).partial()
+  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page, remind: z.boolean(), checklist: z.boolean() }).partial()
   /** With days listed, the event starts with the first and ends with the last. */
   const slugFor = (t: string) => (t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
   const span = (b: Row) => {
@@ -479,11 +489,11 @@ export function createApp(db: Db, o: Opts) {
     b.days = d; b.starts_at = d[0].starts_at; b.ends_at = d.map(x => x.ends_at).reduce((m, x) => +new Date(x) > +new Date(m) ? x : m)
   }
   /** Adds the club's checklist as tasks, skipping any the event already has. Each is due a set number of days before (or after) the event. */
-  const checklist = async (q: Q, e: Row, u: User, only?: string[]) => {
-    const pick = only && new Set(only.map(t => t.toLowerCase())), list: Row[] = ((await setting0(q, 'checklist')) ?? []).filter((i: Row) => !pick || pick.has(i.title.toLowerCase())), have = new Set((await q.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
+  const checklist = async (q: Q, e: Row, u: User, only?: string[], part = (_: Row) => true) => {
+    const pick = only && new Set(only.map(t => t.toLowerCase())), list: Row[] = ((await setting0(q, 'checklist')) ?? []).filter((i: Row) => (!pick || pick.has(i.title.toLowerCase())) && part(i)), have = new Set((await q.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
     const teams = new Set((await q.all('select id from teams where active')).map(t => t.id)); let n = 0
     for (const i of list) if (!have.has(i.title.toLowerCase())) {
-      await insert(q, 'tasks', { title: i.title, notes: i.notes ?? '', team: teams.has(i.team) ? i.team : e.team, assignee: e.lead_id, due: dueFor(e, i.before), before: i.before, checks: (i.steps ?? []).map((t: string) => ({ t, d: false })), event_id: e.id, created_by: u.id }); n++
+      await insert(q, 'tasks', { title: i.title, notes: i.notes ?? '', team: teams.has(i.team) ? i.team : e.team, assignee: e.lead_id, due: dueFor(e, i.before), before: i.before, checks: (i.steps ?? []).map((t: string) => ({ t, d: false })), approval: !!i.approval, event_id: e.id, created_by: u.id }); n++
     }
     return n
   }
@@ -501,13 +511,14 @@ export function createApp(db: Db, o: Opts) {
   const door = async (c: C) => { const { on_, ...e } = need(await db.one(`with z as (${EVENT} where e.id=$1) select z.*,exists(select 1 from event_crew where event_id=$1 and user_id=$2) on_ from z`, [num(c), c.var.u.id]), 'That event'); if (!runs(c.var.u, e) && !on_) fail(403, 'You’re not on the crew for this event.'); return e as Row }
   const boss = async (c: C) => { const e = await event(db, num(c)); if (!runs(c.var.u, e)) fail(403, 'Only the people running this event can do that.'); return e }
   api.get('/events', async c => c.json((await db.all(`with z as (${EVENT} where $1 or exists(select 1 from event_crew c where c.event_id=e.id and c.user_id=$2))
-    select z.*,$1 and z.status='draft' and not z.vote_ended and not exists(select 1 from voted v where v.event_id=z.id and v.user_id=$2) to_vote from z order by z.starts_at desc nulls first,z.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
+    select z.*,$1 and z.status='draft' and not z.vote_ended and not exists(select 1 from voted v where v.event_id=z.id and v.user_id=$2) to_vote,
+    coalesce((select p.yes+p.no from polls p where p.event_id=z.id),0) votes,${VOTERS} voters from z order by z.starts_at desc nulls first,z.id desc`, [can(c.var.u, 'club.view'), c.var.u.id])).map(e => ({ ...e, gaps: gaps(e) }))))
   api.post('/events', async c => {
-    const u = c.var.u; must(u, 'events.propose'); const { checklist: start = true, ...b } = await body(c, Ev.extend({ checklist: z.boolean().optional() })); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
+    const u = c.var.u; must(u, 'events.propose'); const b = await body(c, Ev); if (!b.title) fail(400, 'title: This can’t be empty.'); span(b); order(b)
     if (b.team) mustTeam(u, b.team)
     return c.json(await db.tx(async q => {
       const e = await insert(q, 'events', { ...b, team: b.team ?? u.team, slug: slugFor(b.title!), lead_id: b.lead_id ?? u.id, created_by: u.id })
-      const n = start ? await checklist(q, e, u) : 0; await log(q, u, `Started the event “${e.title}”`, 'event', e.id); return { ...e, tasks: n }
+      await log(q, u, `Proposed the event “${e.title}”`, 'event', e.id); return e
     }))
   })
   /** A new draft with the same page, form, seats and crew jobs, but no dates and nobody registered. */
@@ -517,17 +528,17 @@ export function createApp(db: Db, o: Opts) {
     return c.json(await db.tx(async q => {
       const n = await insert(q, 'events', { title: (title + ' (copy)').slice(0, 120), summary, about, pitch, place, capacity, team_min, team_max, questions, page, team, slug: slugFor(title), lead_id: u.id, created_by: u.id })
       await q.all('insert into items(event_id,name,kind,each,stock,ask) select $2,name,kind,each,stock,ask from items where event_id=$1 order by id', [e.id, n.id])
-      await checklist(q, n, u); await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
+      await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
     }))
   })
   /** The club checklist as it would land on this event: which are already here, and when each would be due. */
   api.get('/events/:id/checklist', async c => {
     const e = await boss(c), have = new Set((await db.all('select lower(title) t from tasks where event_id=$1', [e.id])).map(r => r.t))
-    return c.json(((await setting('checklist')) ?? []).map((i: Row) => ({ title: i.title, team: i.team, notes: i.notes ?? '', before: i.before, due: dueFor(e, i.before), have: have.has(i.title.toLowerCase()) })))
+    return c.json(((await setting('checklist')) ?? []).map((i: Row) => ({ title: i.title, team: i.team, notes: i.notes ?? '', before: i.before, approval: !!i.approval, due: dueFor(e, i.before), have: have.has(i.title.toLowerCase()) })))
   })
-  /** Adds the checklist, or only the titles picked. Anything the event already has is skipped. */
+  /** Adds the checklist, or only the titles picked. Anything the event already has is skipped. Picking before the approval settles it: nothing else joins later. */
   api.post('/events/:id/checklist', async c => {
-    const e = await boss(c), b = z.strictObject({ titles: z.array(R(200)).max(60).optional() }).safeParse(await c.req.json().catch(() => ({}))).data ?? fail(400, 'Pick from the checklist.'), n = await db.tx(async q => { const n = await checklist(q, e, c.var.u, b.titles); if (n) await log(q, c.var.u, `Added the checklist to “${e.title}”`, 'event', e.id); return n }); return c.json({ added: n })
+    const e = await boss(c), b = z.strictObject({ titles: z.array(R(200)).max(60).optional() }).safeParse(await c.req.json().catch(() => ({}))).data ?? fail(400, 'Pick from the checklist.'), n = await db.tx(async q => { const n = await checklist(q, e, c.var.u, b.titles); if (['draft', 'proposed'].includes(e.status)) await q.all('update events set checklist=false where id=$1', [e.id]); if (n) await log(q, c.var.u, `Added the checklist to “${e.title}”`, 'event', e.id); return n }); return c.json({ added: n })
   })
   /** Writes to the people registered. Ticket holders get their ticket link at the bottom. */
   api.post('/events/:id/message', async c => {
@@ -541,7 +552,7 @@ export function createApp(db: Db, o: Opts) {
   })
   api.get('/events/:id', async c => {
     const u = c.var.u, e = await event(db, num(c)), run = runs(u, e), on = await db.all('select c.user_id,c.job,u.name from event_crew c join users u on u.id=c.user_id where event_id=$1 order by u.name', [e.id]), crew = on.some(x => x.user_id === u.id); if (!can(u, 'club.view') && !crew) fail(403, 'You’re not on the crew for this event.')
-    return c.json({ ...e, gaps: gaps(e), can: { run, door: run || crew, approve: can(u, 'events.approve'), certify: can(u, 'certificates.issue') }, any: can(u, 'override') && run ? Object.keys(MOVES).filter(s => s != e.status) : [], moves: Object.entries(MOVES[e.status]).filter(([, cap]) => cap == 'events.manage' ? run : can(u, cap)).map(m => m[0]),
+    return c.json({ ...e, gaps: gaps(e), needs: needs(e), left: e.status == 'proposed' ? (await db.one(`select count(*)::int n from tasks where event_id=$1 and approval and status<>'done'`, [e.id]))!.n : 0, can: { run, door: run || crew, approve: can(u, 'events.approve'), certify: can(u, 'certificates.issue') }, any: can(u, 'override') && run ? Object.keys(MOVES).filter(s => s != e.status && (e.vote_ended || !['draft', 'cancelled'].includes(e.status) || ['draft', 'cancelled'].includes(s))) : [], moves: Object.entries(MOVES[e.status]).filter(([, cap]) => cap == 'events.manage' ? run : can(u, cap)).map(m => m[0]),
       crew: on })
   })
   api.patch('/events/:id', async c => {
@@ -559,13 +570,11 @@ export function createApp(db: Db, o: Opts) {
     return c.json({ ok: true })
   })
   // ---------- voting on an idea. Votes are never logged, and the totals stay hidden until it ends, so nobody can work out who voted what by watching them move.
-  const FEW = 3
   const endVote = async (q: Q, id: number) => { await q.all('update polls set closed=true where event_id=$1', [id]); await q.all('delete from voted where event_id=$1', [id]) }
   const idea = async (q: Q, c: C) => { club(c); need(await q.one('select 1 from events where id=$1 for update', [num(c)]), 'That event'); return { e: await event(q, num(c)), p: await q.one('select * from polls where event_id=$1', [num(c)]) } }
-  const calls = (u: User, e: Row) => runs(u, e) || can(u, 'events.approve')
   api.get('/events/:id/poll', async c => {
-    const u = club(c), e = await event(db, num(c)), p = (await db.one(`select p.yes,p.no,p.closed,exists(select 1 from voted where event_id=$1 and user_id=$2) voted,(select count(*)::int n from users u join roles r on r.id=u.role where u.active and (r.rank<=1 or r.caps @> '"club.view"')) people from (select 1) x left join polls p on p.event_id=$1`, [e.id, u.id]))!, count = (p.yes ?? 0) + (p.no ?? 0), open = e.status == 'draft' && !p.closed, show = !open && count >= FEW
-    return c.json({ open, count, few: FEW, voted: p.voted, can: calls(u, e) && e.status == 'draft', ...(show ? { yes: p.yes, no: p.no } : {}),
+    const u = club(c), e = await event(db, num(c)), p = (await db.one(`select p.yes,p.no,p.closed,exists(select 1 from voted where event_id=$1 and user_id=$2) voted,${VOTERS} people from (select 1) x left join polls p on p.event_id=$1`, [e.id, u.id]))!, count = (p.yes ?? 0) + (p.no ?? 0), open = e.status == 'draft' && !p.closed, show = !open && count >= FEW
+    return c.json({ open, count, few: FEW, voted: p.voted, can: can(u, 'events.approve') && e.status == 'draft', ...(show ? { yes: p.yes, no: p.no } : {}),
       of: Math.max(count, p.people) })
   })
   api.post('/events/:id/vote', async c => {
@@ -579,7 +588,7 @@ export function createApp(db: Db, o: Opts) {
   api.post('/events/:id/poll', async c => {
     const u = club(c), { to } = await body(c, z.strictObject({ to: z.enum(['end', 'again']) }))
     await db.tx(async q => {
-      const { e, p } = await idea(q, c); if (!calls(u, e)) fail(403, 'Whoever runs this event, or someone who approves events, can do that.')
+      const { e, p } = await idea(q, c); must(u, 'events.approve')
       if (e.status != 'draft') fail(409, 'This idea has already moved on.')
       if (to == 'end') { if (p?.closed) return; if (!p || p.yes + p.no < FEW) fail(409, `Wait for at least ${FEW} votes. With fewer, people could guess who said what.`); await endVote(q, e.id) }
       // starting again throws the old votes away: adding to an ended vote would show exactly what the new ones were
@@ -594,12 +603,20 @@ export function createApp(db: Db, o: Opts) {
       const skip = can(u, 'override') && runs(u, e) && to != e.status
       if (!cap && !skip) fail(409, 'This event has already moved on. Refresh to see where it is.')
       if (!skip && (cap == 'events.manage' ? !runs(u, e) : !can(u, cap))) fail(403, 'Your role can’t make that change.')
-      // the crew votes on the idea, whoever runs it sees the result and decides, and only then does it go for approval
-      if (e.status == 'draft' && to == 'proposed' && !e.vote_ended) fail(409, `The crew votes on this first. Once at least ${FEW} people have voted, end the vote to see the result, then send it.`)
+      // the crew votes on the idea, the board sees the result and decides, it goes for approval, and only then does its work begin. Nobody can skip the vote.
+      const ahead = !['draft', 'cancelled'].includes(to), early = ['draft', 'proposed', 'cancelled'].includes(e.status)
+      if (ahead && ['draft', 'cancelled'].includes(e.status) && !e.vote_ended) fail(409, `The crew votes on this first. Once at least ${FEW} people have voted, end the vote to see the result, then send it.`)
+      if (ahead && early && !can(u, 'events.approve')) fail(403, 'Your role can’t make that change.')
+      if (ahead && early && needs(e).length) fail(409, `Fill these in first: ${needs(e).join(', ').toLowerCase()}.`)
       const missing = gaps(e).filter(g => ['A one-line summary', 'A date', 'A place', 'Number of seats'].includes(g))
       if (['open', 'live'].includes(to) && missing.length) fail(409, `Still missing: ${missing.join(', ').toLowerCase()}.`)
       await q.all('update events set status=$2 where id=$1', [id, to])
       if (e.status == 'draft' && to != 'draft') await endVote(q, id)
+      // an idea that comes back without a real result gets a fresh vote
+      if (to == 'draft') await q.all(`delete from polls where event_id=$1 and closed and yes+no<${FEW}`, [id])
+      // what approval needs is added when it's asked for; the rest of the checklist only once the event goes ahead
+      if (e.checklist && to == 'proposed') await checklist(q, e, u, undefined, i => !!i.approval)
+      if (e.checklist && early && ['approved', 'open', 'live'].includes(to)) { await checklist(q, e, u, undefined, i => e.status != 'proposed' || !i.approval); await q.all('update events set checklist=false where id=$1', [id]) }
       if (to == 'cancelled' && e.status != 'done') for (const a of await q.all('select name,email from attendees where event_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `Cancelled: ${e.title}`, body: `Hi ${a.name},\n\n${e.title} isn’t happening any more. We’re sorry. You don’t need to do anything.` })
       if (to == 'open') await promote(q, id, o.site)
       // an approved event gets its social media posts planned, for the Content Desk to fill in
@@ -608,13 +625,14 @@ export function createApp(db: Db, o: Opts) {
     })
     return c.json({ ok: true })
   })
-  // everything that hangs off an event goes with it; its tasks and money stay, no longer tied to an event
+  // everything that hangs off an event goes with it; its tasks and money stay, no longer tied to an event. Unfinished tasks of one that never went ahead go too, or they'd turn up in Work
   api.delete('/events/:id', async c => {
     const u = c.var.u; must(u, 'delete'); const e = await boss(c)
     await db.tx(async q => {
       await q.one('select 1 from events where id=$1 for no key update', [e.id])
       // posts that already went out stay as a record; the rest were only for this event
       await q.all(`delete from comments where kind='content' and ref in(select id from content where event_id=$1 and stage<>'posted')`, [e.id]); await q.all(`delete from content where event_id=$1 and stage<>'posted'`, [e.id])
+      if (['draft', 'proposed', 'cancelled'].includes(e.status)) { await q.all(`delete from comments where kind='task' and ref in(select id from tasks where event_id=$1 and status<>'done')`, [e.id]); await q.all(`delete from tasks where event_id=$1 and status<>'done'`, [e.id]) }
       for (const t of ['tasks', 'money']) await q.all(`update ${t} set event_id=null where event_id=$1`, [e.id])
       for (const t of ['visits', 'feedback', 'certificates', 'attendees', 'entries', 'desk']) await q.all(`delete from ${t} where event_id=$1`, [e.id])
       await q.all('delete from events where id=$1', [e.id]); await log(q, u, `Deleted the event “${e.title}” and its ${e.seats} registrations`, 'event')
@@ -914,7 +932,7 @@ export function createApp(db: Db, o: Opts) {
   api.get('/history', async c => { must(c.var.u, 'history.view'); const before = Number(c.req.query('before')) || 2 ** 31 - 1; return c.json(await db.all('select h.*,u.name from history h left join users u on u.id=h.user_id where h.id<$1 order by h.id desc limit 100', [before])) })
   api.get('/settings', async c => { if (!can(c.var.u, 'settings.manage')) must(c.var.u, 'recruit.decide'); return c.json({ ...Object.fromEntries((await db.all('select * from settings')).map(s => [s.key, s.value])), roles: await db.all('select * from roles order by rank,name') }) })
   api.patch('/settings', async c => {
-    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), fast: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20) })).max(40), certificate: CertDesign }).partial())
+    const u = c.var.u, b = await body(c, z.strictObject({ term: R(20), recruiting: z.boolean(), fast: z.boolean(), form: Questions, rubric: z.array(R(80)).min(1).max(12), checklist: z.array(z.strictObject({ title: R(200), team: Team, before: z.number().int().min(-90).max(365).nullable(), notes: S(2000), steps: z.array(R(200)).max(20), approval: z.boolean().optional() })).max(40), certificate: CertDesign }).partial())
     if (!Object.keys(b).length) fail(400, 'Nothing to change.')
     for (const [k, v] of Object.entries(b)) { must(u, ['term', 'checklist', 'fast'].includes(k) ? 'settings.manage' : k == 'certificate' ? 'certificates.issue' : 'recruit.decide'); await db.all('insert into settings(key,value) values($1,$2) on conflict(key) do update set value=$2', [k, JSON.stringify(v)]) }
     await log(db, u, b.fast !== undefined ? b.fast ? 'Turned on quick refreshing' : 'Turned off quick refreshing, to stay inside the free plan' : b.recruiting === undefined ? 'Changed the club settings' : b.recruiting ? 'Opened recruitment' : 'Closed recruitment', 'settings'); return c.json({ ok: true })

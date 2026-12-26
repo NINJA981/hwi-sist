@@ -1,6 +1,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { createApp } from './app.ts'
 import { hurried } from './auth.ts'
 import { type Db, type Row } from './db.ts'
@@ -20,7 +21,7 @@ const join = async (key: string, role: string, team: string | null) => { const r
 let n = 0
 /** A live event with these teams checked in. Returns the first ticket code of each. */
 async function liveEvent(teams: string[][], x: object = {}) {
-  const e = await ok('pres', 'POST', '/events', { title: 'Hack ' + ++n, summary: 's', starts_at: soon(48), place: 'Hall', capacity: 50, team: 'events', team_min: 1, team_max: 4, opens_at: soon(-1), closes_at: soon(24), checklist: false, ...x })
+  const e = await ok('pres', 'POST', '/events', { title: 'Hack ' + ++n, about: 'About it', summary: 's', starts_at: soon(48), place: 'Hall', capacity: 50, team: 'events', team_min: 1, team_max: 4, opens_at: soon(-1), closes_at: soon(24), checklist: false, ...x })
   await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
   const t: string[] = []
   for (const l of teams) { const r = await ok(null, 'POST', `/public/events/${e.slug}/register`, { team_name: 'Team ' + l[0], people: l.map(p => ({ name: p, email: p + '@example.com' })), answers: {}, idem: randomUUID() }); t.push(r.tickets[0].code); for (const k of r.tickets) await ok('pres', 'POST', `/events/${e.id}/checkin`, { code: k.code }) }
@@ -58,7 +59,7 @@ test('content: pictures are Google Drive links and nothing else', async () => {
   await no(403, 'mem', 'DELETE', '/content/' + (await ok('lead', 'POST', '/content', { title: 'y' })).id)
 })
 test('content: approving an event plans its posts, and they follow it when it moves', async () => {
-  const e = await ok('pres', 'POST', '/events', { title: 'Planned', summary: 's', starts_at: '2099-05-20T12:30:00Z', ends_at: '2099-05-21T12:30:00Z', place: 'Hall', capacity: 5, team: 'events', checklist: false })
+  const e = await ok('pres', 'POST', '/events', { title: 'Planned', about: 'About it', summary: 's', starts_at: '2099-05-20T12:30:00Z', ends_at: '2099-05-21T12:30:00Z', place: 'Hall', capacity: 5, team: 'events', checklist: false })
   const mine = async () => (await ok('mem', 'GET', '/content')).list.filter((p: Row) => p.event_id == e.id)
   assert.equal((await mine()).length, 0); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [e.id]); for (const to of ['proposed', 'approved']) await ok('pres', 'POST', `/events/${e.id}/move`, { to })
   let l = await mine(); assert.equal(l.length, 8); const by = (t: string) => l.find((p: Row) => p.title == t)
@@ -151,11 +152,11 @@ test('my HWI: the link goes to the email only, and shows only that person', asyn
   assert.equal((await db.one(`select count(*)::int n from outbox where email='nobody@example.com'`))!.n, 0); const link = (await db.one(`select body from outbox where email='nia@example.com' order by id desc limit 1`))!.body.match(/\/my\/(\S+)/)[1]
   const d = await ok(null, 'GET', '/public/my/' + link); assert.equal(d.went.length, 1); assert.equal(d.went[0].title, e.title); assert.equal(d.went[0].came, true); assert.equal(d.went[0].mates, 1); assert.ok(!JSON.stringify(d).includes('oli'))
   await no(404, null, 'GET', '/public/my/wrong'); await ok(null, 'POST', '/public/my', { email: 'nia@example.com' }); assert.equal((await db.one(`select count(*)::int n from passes where email='nia@example.com'`))!.n, 1, 'asking again right away sends nothing')
-  const two = await ok('pres', 'POST', '/events', { title: 'Second', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [two.id]); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
+  const two = await ok('pres', 'POST', '/events', { title: 'Second', about: 'About it', summary: 's', starts_at: soon(48), place: 'H', capacity: 5, team: 'events', opens_at: soon(-1), closes_at: soon(24), checklist: false }); await db.all('insert into polls(event_id,yes,no,closed) values($1,2,1,true) on conflict(event_id) do update set closed=true', [two.id]); for (const to of ['proposed', 'approved', 'open']) await ok('pres', 'POST', `/events/${two.id}/move`, { to })
   const tk = (await ok(null, 'POST', `/public/events/${two.slug}/register`, { team_name: '', people: [{ name: 'nia', email: 'nia@example.com' }], answers: {}, idem: randomUUID() })).tickets[0].code; const hit = await ok('pres', 'POST', `/events/${two.id}/checkin`, { code: tk }); assert.equal(hit.nth, 2); assert.equal(hit.email, undefined)
 })
 test('voting on an idea: one each, nothing says who voted what, and no result until it ends', async () => {
-  const e = await ok('mem', 'POST', '/events', { title: 'Idea', team: 'design', checklist: false }), u = '/events/' + e.id, poll = (who = 'pres') => ok(who, 'GET', u + '/poll')
+  const e = await ok('mem', 'POST', '/events', { title: 'Idea', about: 'About it', team: 'design', checklist: false }), u = '/events/' + e.id, poll = (who = 'pres') => ok(who, 'GET', u + '/poll')
   assert.ok((await ok('lead', 'GET', '/today')).votes.some((x: Row) => x.id == e.id)); await no(403, 'vol', 'POST', u + '/vote', { yes: true }); await no(403, 'vol', 'GET', u + '/poll')
   await ok('lead', 'POST', u + '/vote', { yes: false }); await no(409, 'lead', 'POST', u + '/vote', { yes: true }); assert.ok(!(await ok('lead', 'GET', '/today')).votes.some((x: Row) => x.id == e.id))
   let r = await Promise.all([1, 2, 3].map(() => call('mem', 'POST', u + '/vote', { yes: true }))); assert.deepEqual(r.map(x => x.s).sort(), [200, 409, 409], 'three quick taps are one vote')
@@ -168,7 +169,7 @@ test('voting on an idea: one each, nothing says who voted what, and no result un
   await ok('mem', 'POST', u + '/vote', { yes: true }); const listed = async (who: string) => (await ok(who, 'GET', '/events')).find((x: Row) => x.id == e.id)
   assert.equal((await listed('mem')).to_vote, false, 'already voted'); assert.equal((await listed('lead')).to_vote, true); await no(409, 'pres', 'POST', u + '/move', { to: 'proposed' })
   await ok('lead', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/vote', { yes: false }); await no(409, 'pres', 'POST', u + '/move', { to: 'proposed' }); assert.equal((await ok('pres', 'GET', u)).vote_ended, false)
-  await ok('pres', 'POST', u + '/poll', { to: 'end' }); assert.equal((await listed('lead')).to_vote, false); assert.equal((await ok('pres', 'GET', u)).vote_ended, true)
+  await ok('mem', 'PATCH', u, { place: 'Lab', capacity: 9 }); await ok('pres', 'POST', u + '/poll', { to: 'end' }); assert.equal((await listed('lead')).to_vote, false); assert.equal((await ok('pres', 'GET', u)).vote_ended, true)
   await ok('pres', 'POST', u + '/move', { to: 'proposed' }); p = await poll(); assert.deepEqual([p.open, p.yes, p.no], [false, 2, 1], 'the result goes along with it'); await no(409, 'lead', 'POST', u + '/vote', { yes: true })
   await ok('pres', 'DELETE', u); assert.equal((await db.all('select 1 from polls where event_id=$1', [e.id])).length, 0)
 })
@@ -209,4 +210,51 @@ test('screens that refresh all day ask the database for little, and stay right',
 test('the light counter for refreshing screens still stops a flood', () => {
   const k = 'x' + Math.random(), t = Date.now(); for (let i = 0; i < 3; i++) assert.equal(hurried(k, 3, t), false)
   assert.equal(hurried(k, 3, t), true); assert.equal(hurried(k + 'other', 3, t), false); assert.equal(hurried(k, 3, t + 61e3), false)
+})
+
+test('an idea’s way to becoming an event: vote, decision, approval, and only then into Work', async () => {
+  const e = await ok('mem', 'POST', '/events', { title: 'Robot night', about: '', team: 'design', capacity: 0 }), u = '/events/' + e.id
+  const board = async (who = 'pres') => (await ok(who, 'GET', '/tasks')).filter((t: Row) => t.event_id == e.id).map((t: Row) => t.title), here = async () => ok('pres', 'GET', '/tasks?event=' + e.id), today = async (who: string) => ok(who, 'GET', '/today')
+  const own = await ok('pres', 'POST', '/tasks', { title: 'Borrow a projector', event_id: e.id, assignee: (await ok('pres', 'GET', '/me')).me.id, team: 'design', due: '2099-01-10' })
+  const cal = async () => (await ok('pres', 'GET', '/calendar?from=2099-01-01T00:00:00.000Z&to=2099-01-31T00:00:00.000Z')).some((x: Row) => x.kind == 'task' && x.id == own.id), inDay = async (who: string, id: number) => (await today(who)).tasks.some((t: Row) => t.id == id)
+  // nothing reaches Work, Today or the calendar while it's an idea, but the event's own page has it
+  assert.deepEqual(await board(), []); assert.equal(await inDay('pres', own.id), false); assert.equal(await cal(), false); assert.deepEqual((await here()).map((t: Row) => t.title), ['Borrow a projector'])
+  // nobody gets round the vote, not even with the manual controls
+  for (const to of ['proposed', 'approved', 'open', 'live']) await no(409, 'pres', 'POST', u + '/move', { to })
+  assert.deepEqual((await ok('pres', 'GET', u)).any, ['cancelled'])
+  // dropped and brought back is still not a vote
+  await ok('mem', 'POST', u + '/vote', { yes: true }); await ok('pres', 'POST', u + '/move', { to: 'cancelled' }); await no(409, 'pres', 'POST', u + '/move', { to: 'approved' }); await ok('pres', 'POST', u + '/move', { to: 'draft' })
+  assert.deepEqual([(await ok('pres', 'GET', u + '/poll')).open, (await ok('pres', 'GET', u)).vote_ended], [true, false])
+  for (const who of ['mem', 'lead', 'pres']) await ok(who, 'POST', u + '/vote', { yes: true })
+  // only the board ends the vote and sends it on, even though the member is in charge of it
+  await no(403, 'mem', 'POST', u + '/poll', { to: 'end' }); await no(403, 'lead', 'POST', u + '/poll', { to: 'end' }); await ok('pres', 'POST', u + '/poll', { to: 'end' })
+  assert.ok((await today('pres')).waiting.some((w: Row) => w.kind == 'decide' && w.id == e.id)); assert.ok(!(await today('lead')).waiting.some((w: Row) => w.kind == 'decide'))
+  await no(403, 'mem', 'POST', u + '/move', { to: 'proposed' })
+  // it says what's missing first
+  assert.deepEqual((await ok('pres', 'GET', u)).needs, ['A place', 'Number of seats', 'About the event']); await no(409, 'pres', 'POST', u + '/move', { to: 'proposed' })
+  await ok('mem', 'PATCH', u, { about: 'Teams build a robot.', place: 'Lab', capacity: 30 }); await ok('pres', 'POST', u + '/move', { to: 'proposed' })
+  // what approval needs is there now, apart from the rest: on the event and on their Today, not in Work
+  const ask = (await here()).filter((t: Row) => t.approval); assert.deepEqual(ask.map((t: Row) => t.title).sort(), ['Get permission from the college', 'Write the event proposal']); assert.equal((await here()).length, 3)
+  assert.deepEqual(await board(), []); assert.equal(await inDay('mem', ask[0].id), true); assert.equal(await inDay('pres', own.id), false); assert.equal((await ok('pres', 'GET', u)).left, 2)
+  await no(403, 'lead', 'POST', u + '/move', { to: 'approved' }); await ok('mem', 'PATCH', '/tasks/' + ask[0].id, { status: 'done' })
+  // approved: everything lands in Work at once, and only once
+  await ok('pres', 'POST', u + '/move', { to: 'approved' }); const all = await board(); assert.ok(all.includes('Borrow a projector') && all.includes('Book the venue')); assert.equal(new Set(all).size, all.length); assert.equal(await inDay('pres', own.id), true); assert.equal(await cal(), true)
+  await ok('pres', 'DELETE', '/tasks/' + (await here()).find((t: Row) => t.title == 'Announce it').id)
+  await ok('pres', 'POST', u + '/move', { to: 'draft' }); assert.deepEqual(await board(), []); await ok('pres', 'POST', u + '/move', { to: 'proposed' }); await ok('pres', 'POST', u + '/move', { to: 'approved' }); assert.equal((await board()).length, all.length - 1, 'what was deleted stays deleted')
+  // called off: its tasks leave Work, and deleting it doesn't bring them back
+  await ok('pres', 'POST', u + '/move', { to: 'cancelled' }); assert.deepEqual(await board(), []); const kept = (await here()).map((t: Row) => t.id); await ok('pres', 'DELETE', u); assert.deepEqual((await db.all('select status from tasks where id=any($1::int[])', [`{${kept}}`])).map(t => t.status), ['done'])
+})
+test('picking from the checklist early settles what joins later', async () => {
+  const e = await ok('pres', 'POST', '/events', { title: 'Picked', about: 'a', place: 'b', capacity: 5, team: 'design' }), u = '/events/' + e.id
+  await ok('pres', 'POST', u + '/checklist', { titles: ['Book the venue'] }); await db.all('insert into polls values($1,2,1,true)', [e.id]); for (const to of ['proposed', 'approved']) await ok('pres', 'POST', u + '/move', { to })
+  assert.deepEqual((await ok('pres', 'GET', '/tasks')).filter((t: Row) => t.event_id == e.id).map((t: Row) => t.title), ['Book the venue']); await ok('pres', 'DELETE', u)
+})
+test('updating a club that’s already running: approved events don’t get the checklist again, and its own list keeps its changes', async () => {
+  const sql = readFileSync(new URL('./schema.sql', import.meta.url), 'utf8').split('-- once: events that already went ahead')[1].split('\n').slice(1).join('\n'), old = (await db.one(`select value from settings where key='checklist'`))!.value
+  await db.all(`update settings set value=$1 where key='checklist'`, [JSON.stringify([{ title: 'Get permission from the college', team: 'events', before: 9, notes: 'ours', steps: [] }, { title: 'Our own task', team: null, before: null, notes: '', steps: [] }])]); await db.all(`delete from settings where key='approval_tasks'`)
+  const a = (await db.one(`insert into events(slug,title,status) values('old-a','A','approved') returning id`))!.id, b = (await db.one(`insert into events(slug,title,status) values('old-b','B','proposed') returning id`))!.id
+  await db.all(sql); const l = (await db.one(`select value from settings where key='checklist'`))!.value
+  assert.deepEqual(l.map((i: Row) => [i.title, i.before, i.notes, !!i.approval]), [['Get permission from the college', 9, 'ours', true], ['Our own task', null, '', false]]); assert.deepEqual((await db.all('select checklist from events where id=any($1::int[]) order by id', [`{${a},${b}}`])).map(x => x.checklist), [false, true])
+  await db.all(`update events set checklist=true where id=$1`, [a]); await db.all(sql); assert.equal((await db.one('select checklist from events where id=$1', [a]))!.checklist, true, 'it only happens once')
+  await db.all('delete from events where id=any($1::int[])', [`{${a},${b}}`]); await db.all(`update settings set value=$1 where key='checklist'`, [JSON.stringify(old)])
 })

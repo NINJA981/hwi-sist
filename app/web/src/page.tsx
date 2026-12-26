@@ -15,7 +15,7 @@ const KINDS: Record<string, { name: string; title: string; hint: string; item?: 
   contact: { name: 'Contact', title: 'Questions? Ask us', hint: '', item: [['title', 'Name'], ['text', 'Phone or email']] },
 }
 const TONES: [string, string, string][] = [['yellow', 'Yellow', '#fac800'], ['white', 'White', '#ffffff'], ['black', 'Black', '#09090b'], ['blue', 'Blue', '#2747f5'], ['green', 'Green', '#007d52'], ['pink', 'Pink', '#ff7ab8']]
-const HIDE: [string, string][] = [['when', 'When'], ['place', 'Where'], ['teams', 'Team size'], ['seats', 'Seats left'], ['about', 'Full description']]
+const HIDE: [string, string][] = [['when', 'When'], ['place', 'Where'], ['teams', 'Team size'], ['seats', 'Seats left'], ['about', 'About the event']]
 const USUAL = ['schedule', 'prizes', 'faq', 'contact']
 
 const move = <T,>(l: T[], i: number, d: number) => { const n = [...l], j = i + d; if (j < 0 || j >= n.length) return n; [n[i], n[j]] = [n[j], n[i]]; return n }
@@ -39,7 +39,7 @@ export function PageEditor({ e }: { e: Row }) {
       <Fold title="Cover, button and details" note={[p.cover && 'Cover', p.button && `“${p.button}”`, p.hide.length > 0 && `${p.hide.length} hidden`].filter(Boolean).join(', ') || 'As usual'}><div className="form"><Box label="Cover picture link" wide><input type="url" placeholder="https://… a wide picture already online" value={p.cover} onChange={x => up({ cover: x.target.value.trim() })} /></Box>
       <Box label="Register button says"><input placeholder="Register" maxLength={40} value={p.button} onChange={x => up({ button: x.target.value })} /></Box>
       <fieldset><legend>Show at the top</legend>{HIDE.map(([k, n]) => <label key={k} className="check half"><input type="checkbox" checked={!p.hide.includes(k)} onChange={x => up({ hide: x.target.checked ? p.hide.filter((h: string) => h != k) : [...p.hide, k] })} /><span>{n}</span></label>)}</fieldset></div>
-      <p className="hint">The name, one-line summary and full description come from the Plan tab.</p></Fold></section>
+      <p className="hint">The name, one-line summary and “About the event” come from the Plan tab.</p></Fold></section>
     <section><h2>Sections</h2>{!blocks.length && <><Empty>Nothing below the description yet. Add what people need to decide and to turn up ready. The usual ones are a schedule, prizes, questions and a contact.</Empty><button type="button" className="btn line" onClick={() => setB(USUAL.map(make))}>Add the usual sections</button></>}
       {blocks.map((b, i) => { const k = KINDS[b.type]; return <Fold key={i} open={at == i} set={o => setAt(o ? i : null)} dim={b.hidden} title={b.title || k.name} note={[b.title && b.title != k.name && k.name, k.item && plural(b.items.length, 'entry', 'entries'), b.hidden && 'hidden'].filter(Boolean).join(', ')}><div className="row"><Arrows i={i} n={blocks.length} set={d => { setB(move(blocks, i, d)); setAt(i + d) }} label={b.title || k.name} /><label className="check"><input type="checkbox" checked={!b.hidden} onChange={x => upB(i, { hidden: !x.target.checked })} /><span>Show</span></label><button type="button" className="link" onClick={() => { setB(blocks.filter((_, j) => j != i)); setAt(null) }}>Remove</button></div>
         {k.hint && <p className="hint">{k.hint}</p>}<Box label="Heading" wide><input maxLength={120} value={b.title} onChange={x => upB(i, { title: x.target.value })} /></Box>

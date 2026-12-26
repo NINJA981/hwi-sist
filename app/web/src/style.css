@@ -273,3 +273,6 @@ p+section{margin-top:30px}
 @media(max-width:339px){.sub2 a{padding-inline:6px}.sub2{font-size:13px}.head .acts .btn{padding-inline:11px;font-size:14px}.sect .menu>summary{font-size:25px}}
 @media(max-width:760px){.hub{grid-template-columns:1fr 1fr;gap:8px;margin-bottom:26px}.hub a{padding:13px 14px}.hub a:last-child:nth-child(odd){grid-column:1/-1}.hub b{font-size:16px}.hub span{font-size:13.5px}.way{gap:2px}.way li{font-size:clamp(12px,3.4vw,13px);letter-spacing:-.01em}.onward{margin-top:36px}.onward a{padding:14px 0}}
 @media(max-width:760px){.feet{grid-template-columns:minmax(0,1fr);gap:26px;padding:44px 20px calc(28px + env(safe-area-inset-bottom))}.fend{display:flex;align-items:center;gap:18px}.fend img{width:60px;margin:0}.fend p{font-size:22px;line-height:1.1}.feet nav{order:1;justify-content:space-between;border-block:1px solid #ffffff3d;padding-block:10px}.fa{order:2;max-width:none;font-size:14px;line-height:1.55;color:#c9c9d1}}
+/* an idea's way to becoming an event */
+.path{margin-bottom:34px}.path .way{border-top:0;padding-top:0}.path p{margin-top:16px;text-align:center;color:var(--g)}
+.need .acts{margin-top:16px}.need.calm{background:var(--f)}section>h2+p+.rows{margin-top:14px}
