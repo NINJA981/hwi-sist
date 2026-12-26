@@ -156,3 +156,13 @@ create index if not exists taken_by on taken(attendee_id);
 -- every team lead can use the Outbox. The marker makes this happen once, so unticking it in Settings later sticks.
 with once as (insert into settings values('leads_outbox','true') on conflict do nothing returning key)
 update roles set caps=caps||'["outbox.send"]'::jsonb where rank=3 and not caps @> '["outbox.send"]' and exists(select 1 from once);
+
+-- an event's tasks wait on the event until it's approved. checklist: whether the club checklist joins it then. approval: a task the approval itself depends on.
+alter table events add column if not exists checklist boolean not null default true;
+alter table tasks add column if not exists approval boolean not null default false;
+-- once: events that already went ahead, or already have checklist tasks (some may have been removed on purpose), don't get the checklist again, and the two tasks approval has always needed are marked as such
+with once as (insert into settings values('approval_tasks','true') on conflict do nothing returning key),
+ ev as (update events set checklist=false where (status not in('draft','proposed') or exists(select 1 from tasks t where t.event_id=events.id and t.before is not null)) and exists(select 1 from once)),
+ tk as (update tasks set approval=true where before is not null and lower(title) in('write the event proposal','get permission from the college') and exists(select 1 from once))
+update settings set value=(select jsonb_agg(case when lower(i->>'title') in('write the event proposal','get permission from the college') then i||'{"approval":true}'::jsonb else i end order by n) from jsonb_array_elements(value) with ordinality x(i,n))
+ where key='checklist' and jsonb_typeof(value)='array' and value<>'[]'::jsonb and exists(select 1 from once);
