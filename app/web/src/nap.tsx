@@ -35,7 +35,7 @@ export function Nap() {
     // play() has to be called inside the tap itself, or phones refuse the sound
     setBad(false); setPaused(false); s.closing = false
     // two cuts of the same film: 16:9 for a wide screen, tall for a phone held upright
-    const w = innerWidth > innerHeight, src = w ? '/film/tomorrow-wide.mp4' : '/film/tomorrow.mp4'; setWide(w); if (v.getAttribute('src') != src) v.src = src; else v.currentTime = 0
+    const w = innerWidth > innerHeight, src = w ? '/film/tomorrow-wide-1080.mp4' : '/film/tomorrow-1080.mp4'; setWide(w); if (v.getAttribute('src') != src) v.src = src; else v.currentTime = 0
      v.play().catch(e => { if (e.name != 'AbortError') setPaused(true) })
     if (calm()) { d.showModal(); s.open = true; return setOpen(true) }
     s.bite = 1
