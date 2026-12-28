@@ -20,9 +20,18 @@ const post = (env: Env, ctx: Ctx, rounds: number) => {
   const send = sender(env)
   return !send ? Promise.resolve() : withDb(env.HYPERDRIVE.connectionString, async () => { while (rounds-- && (await deliver(db, send)).more); }, p => ctx.waitUntil(p)).catch(e => console.error('Email:', e.message))
 }
+/** iPhones only play a video from a server that can send part of a file, and the file host always sends all of it. */
+const film = async (req: Request, env: Env) => {
+  const h = new Headers(req.headers); h.delete('range'); const all = await env.ASSETS.fetch(new Request(req.url, { method: req.method, headers: h })), out = new Headers(all.headers); out.set('Accept-Ranges', 'bytes')
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? ''); if (all.status != 200 || req.method != 'GET' || !m || !m[1] && !m[2]) return new Response(all.body, { status: all.status, headers: out })
+  const b = await all.arrayBuffer(), n = b.byteLength, from = m[1] ? +m[1] : Math.max(0, n - +m[2]), to = m[1] && m[2] ? Math.min(+m[2], n - 1) : n - 1
+  if (from > to) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${n}` } })
+  out.set('Content-Range', `bytes ${from}-${to}/${n}`); out.set('Content-Length', String(to - from + 1)); return new Response(b.slice(from, to + 1), { status: 206, headers: out })
+}
 export default {
   fetch: async (req: Request, env: Env, ctx: Ctx) => {
     if (req.url.startsWith('http://') && env.SITE_URL.startsWith('https')) return Response.redirect(req.url.replace('http://', 'https://'), 308)
+    if (new URL(req.url).pathname.startsWith('/film/')) return film(req, env)
     const r = await withDb(env.HYPERDRIVE.connectionString, async () => (app ??= build(env)).fetch(req, env, ctx as any), p => ctx.waitUntil(p))
     if (due()) ctx.waitUntil(post(env, ctx, 1))
     return r
