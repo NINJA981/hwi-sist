@@ -8,12 +8,34 @@ import { dated, list, type Db, type Q, type Row } from './db.ts'
 import { Email, Link, Name, R, S, When, body, can, dayMs, fail, insert, linky, log, mail, must, need, num, update, type C, type Env, type Opts } from './kit.ts'
 
 const SKILLS = ['Frontend', 'Backend', 'Mobile', 'Design', 'AI and data', 'Hardware', 'Pitching', 'First timer'] as const
-const SCENES = ['auto', 'clock', 'schedule', 'notices', 'demos', 'projects', 'winners', 'join'] as const
-const Slot = z.strictObject({ title: R(120), place: S(120), starts_at: When.refine(v => v, 'Each part needs a start time.'), ends_at: When })
+const TURNS = ['clock', 'schedule', 'notices', 'demos', 'projects', 'winners', 'sponsors', 'slides', 'join'] as const
+const SCENES = ['auto', ...TURNS] as const
+/** The parts of a project a team can be asked for, past its name and one line. */
+export const ASKED = ['about', 'demo', 'repo', 'video', 'drive', 'tags', 'looking', 'contact'] as const
+const Int = (min: number, max: number) => z.number().int().min(min, `At least ${min}.`).max(max, `At most ${max}.`)
+const Slot = z.strictObject({ title: R(120), place: S(120), starts_at: When.refine(v => v, 'Each part needs a start time.'), ends_at: When, crew: z.boolean().optional() })
+const Topic = z.strictObject({ name: R(40), urgent: z.boolean() })
 const Live = z.strictObject({
-  agenda: z.array(Slot).max(80), scene: z.enum(SCENES), timer: z.strictObject({ label: S(80), until: When.refine(v => v, 'Pick a time.') }).nullable(),
-  wifi: z.strictObject({ name: S(80), pass: S(80) }), help: z.boolean(), submits: z.boolean(), submit_by: When,
+  agenda: z.array(Slot).max(80), scene: z.enum(SCENES),
+  timer: z.strictObject({ label: S(80), until: When.refine(v => v, 'Pick a time.'), big: z.boolean().optional(), tickets: z.boolean().optional() }).nullable(),
+  wifi: z.strictObject({ name: S(80), pass: S(80), who: z.enum(['here', 'all']).optional(), screen: z.boolean().optional(), note: S(200).optional() }),
+  help: z.boolean(), help_topics: z.array(Topic).min(1, 'Leave at least one kind of help.').max(8), help_intro: S(300), help_place: z.boolean(),
+  submits: z.boolean(), submit_by: When, submit_from: When, submit_edit: z.boolean(), submit_note: S(500), fields: z.partialRecord(z.enum(ASKED), z.enum(['off', 'optional', 'required'])),
+  rotate: z.strictObject({ scenes: z.array(z.enum(TURNS)).max(TURNS.length), secs: Int(4, 300), clock: z.boolean() }),
+  look: z.strictObject({ theme: z.enum(['dark', 'light']), accent: z.union([z.literal(''), z.string().regex(/^#[0-9a-f]{6}$/i, 'Pick a colour.')]), size: Int(60, 160), rows: Int(3, 12), hurry: Int(0, 600),
+    clock: z.boolean(), now: z.boolean(), people: z.boolean(), ticker: z.boolean(), qr_title: S(80), qr_under: S(200), qr_link: Link, end: S(120) }).partial(),
+  slides: z.array(z.strictObject({ title: S(120), body: S(600) }).refine(s => s.title || s.body, 'Give each slide some words.')).max(20),
+  notice: z.strictObject({ takeover: Int(0, 600), tickets: Int(0, 20) }).partial(),
 }).partial()
+/** What each setting is until the crew changes it. These are how the screen and tickets always worked. */
+const ROTATE = { scenes: ['schedule', 'notices', 'winners', 'sponsors', 'slides', 'join'], secs: 12, clock: true }
+const LOOK = { theme: 'dark', accent: '', size: 100, rows: 6, hurry: 60, clock: true, now: true, people: true, ticker: true, qr_title: 'Schedule and details', qr_under: 'Already in? Your ticket has the Wi-Fi, the timer and a button to ask for help.', qr_link: '', end: 'Thank you for coming.' }
+const NOTICE = { takeover: 45, tickets: 5 }
+export const TOPICS = [{ name: 'Tech help', urgent: false }, { name: 'Power or Wi-Fi', urgent: false }, { name: 'Food or water', urgent: false }, { name: 'Feeling unwell', urgent: true }, { name: 'Something else', urgent: false }]
+const Notice = z.strictObject({ text: R(280), at: When.optional(), until: When.optional(), pin: z.boolean().optional(), screen: z.boolean().optional(), tickets: z.boolean().optional() })
+/** An announcement is out once its time has come, and until it's taken off. */
+const out = (n: Row, now = Date.now()) => +new Date(n.at) <= now && (!n.until || +new Date(n.until) > now)
+const byTime = (l: Row[]) => [...l].sort((a, b) => +new Date(b.at) - +new Date(a.at))
 const Judging = z.strictObject({ criteria: z.array(z.strictObject({ name: R(80), weight: z.number().int().min(1).max(5) })).min(1, 'Judges need at least one thing to score.').max(8), open: z.boolean() }).partial()
 const Project = z.strictObject({ title: R(100), line: S(160), about: S(4000), demo: Link, repo: Link, video: Link, drive: Drive, tags: z.array(R(30)).max(8), looking: S(200), contact: S(120), publish: z.boolean() })
 export const CRITERIA = [{ name: 'Does it work?', weight: 2 }, { name: 'Is the idea good?', weight: 1 }, { name: 'Is it well made?', weight: 1 }, { name: 'Did they explain it well?', weight: 1 }]
@@ -26,20 +48,25 @@ const FIRST = `case when ${SEEN} then p.award_pos end nulls last`
 const CARD = `p.id,p.title,p.line,p.about,p.demo,p.repo,p.video,p.drive,p.tags,p.looking,p.contact,n.team_name,case when ${SEEN} then p.award else '' end award,case when ${SEEN} then p.award_pos end award_pos`
 const JOINED = `from projects p join entries n on n.id=p.entry_id and n.status<>'cancelled' join events e on e.id=p.event_id`
 /** Can teams still hand in or change their project? */
-const taking = (e: Row) => !!e.live.submits && ['open', 'live'].includes(e.status) && (!e.live.submit_by || Date.now() < +new Date(e.live.submit_by))
+const taking = (e: Row) => !!e.live.submits && ['open', 'live'].includes(e.status) && (!e.live.submit_from || Date.now() >= +new Date(e.live.submit_from)) && (!e.live.submit_by || Date.now() < +new Date(e.live.submit_by))
 const WON = (id: string) => `select p.id,p.title,n.team_name,p.award,p.award_pos ${JOINED} where p.event_id=${id} and ${SEEN} order by p.award_pos`
 const winners = (q: Q, id: number) => q.all(WON('$1'), [id])
 
 /** What the big screen needs besides the event itself, as one column to add to a question where the event is called z. */
 const DAY = `json_build_object('fast',coalesce((select value from settings where key='fast'),'false'::jsonb),'arrived',(select count(distinct attendee_id)::int from visits where event_id=z.id),'projects',(select count(*)::int ${JOINED} where p.event_id=z.id),'winners',${list(WON('z.id'))},
   'up',${list(`select p.id,p.title,n.team_name from jsonb_array_elements_text(coalesce(z.live->'demo'->'order','[]'::jsonb)) with ordinality o(id,at) join projects p on p.id=o.id::int join entries n on n.id=p.entry_id and n.status<>'cancelled' where o.at>(z.live->'demo'->>'i')::int and o.at<=(z.live->'demo'->>'i')::int+3 order by o.at`)}) day_`
-/** The day as the big screen and every ticket see it. The Wi-Fi password is not in here, because this needs no sign-in. */
+/** The day as the big screen and every ticket see it. The Wi-Fi password is only in here if the crew put it on the big screen, because this needs no sign-in.
+ * Parts only the crew should see, and announcements whose time hasn't come, stay out too. */
 function screen(e: Row, { up, ...rest }: Row) {
-  const l = e.live
+  const l = e.live, d = l.demo
   return {
     now: new Date(), slug: e.slug, title: e.title, status: e.status, starts_at: e.starts_at, ends_at: e.ends_at, place: e.place,
-    agenda: l.agenda ?? [], notices: l.notices ?? [], scene: l.scene ?? 'auto', timer: l.timer ?? null, help: l.help !== false, submits: !!l.submits, submit_by: l.submit_by ?? null, taking: taking(e),
-    demo: l.demo ? { until: l.demo.until, left: Math.max(0, l.demo.order.length - l.demo.i - 1), up } : null,
+    agenda: (l.agenda ?? []).filter((s: Row) => !s.crew), notices: byTime((l.notices ?? []).filter((n: Row) => out(n))), scene: l.scene ?? 'auto', timer: l.timer ?? null,
+    help: l.help !== false, help_topics: l.help_topics ?? TOPICS, help_intro: l.help_intro ?? '', help_place: l.help_place !== false,
+    submits: !!l.submits, submit_by: l.submit_by ?? null, submit_from: l.submit_from ?? null, submit_edit: l.submit_edit !== false, submit_note: l.submit_note ?? '', fields: l.fields ?? {}, taking: taking(e),
+    rotate: { ...ROTATE, ...l.rotate }, look: { ...LOOK, ...l.look }, slides: l.slides ?? [], notice: { ...NOTICE, ...l.notice },
+    shown_wifi: l.wifi?.screen && l.wifi.name ? { name: l.wifi.name, pass: l.wifi.pass } : null,
+    demo: d ? { until: d.until, paused: d.paused ?? null, hurry: d.hurry ?? 30, next: d.next !== false, at: d.i + 1, of: d.order.length, left: Math.max(0, d.order.length - d.i - 1), up } : null,
     sponsors: (e.page?.blocks ?? []).filter((b: Row) => b.type == 'sponsors' && !b.hidden).flatMap((b: Row) => b.items).filter((x: Row) => x.title || x.image).map((x: Row) => ({ title: x.title ?? '', image: x.image ?? '' })),
     ...rest,
   }
@@ -59,18 +86,20 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human, 
       ${list('select d.id,d.body,d.place,d.status,d.created_at,u.name helper from desk d left join users u on u.id=d.taken_by where d.attendee_id=z.aid order by d.id desc limit 5')} asks_,
       ${list('select title,line,about,demo,repo,video,drive,tags,looking,contact,publish,updated_at from projects where entry_id=z.entry_id')} project_ from z`, [c.req.param('k').toUpperCase()]), 'That ticket')), here = !!t.checked_in_at
     return c.json({
-      ...screen(t, t.day_), here, wifi: here && t.status == 'live' && t.live.wifi?.name ? t.live.wifi : null,
+      ...screen(t, t.day_), here, wifi: (here || t.live.wifi?.who == 'all') && t.status == 'live' && t.live.wifi?.name ? { name: t.live.wifi.name, pass: t.live.wifi.pass, note: t.live.wifi.note ?? '' } : null,
       items: t.items_, team: t.team_, asks: dated(t.asks_, 'created_at'), project: dated(t.project_, 'updated_at')[0] ?? null,
     })
   })
   pub.post('/ticket/:k/help', async c => {
-    await slow(c, 'help', 120); const b = await body(c, z.strictObject({ topic: z.enum(['Tech help', 'Power or Wi-Fi', 'Food or water', 'Feeling unwell', 'Something else']), body: S(500), place: R(100) }))
+    await slow(c, 'help', 120); const b = await body(c, z.strictObject({ topic: R(40), body: S(500), place: S(100) }))
     await db.tx(async q => {
       const t = await holder(q, c.req.param('k')); await q.one('select 1 from attendees where id=$1 for update', [t.aid])
       if (t.status != 'live' || t.live.help === false) fail(409, 'Asking from your ticket works while the event is on. Find someone from the crew.')
       if (!t.checked_in_at) fail(409, 'Check in at the door first.')
+      const k: Row = (t.live.help_topics ?? TOPICS).find((x: Row) => x.name == b.topic) ?? fail(400, 'Pick one of the kinds of help.')
+      if (!b.place && t.live.help_place !== false) fail(400, 'Say where you are.')
       if (await q.one(`select 1 from desk where attendee_id=$1 and status='open'`, [t.aid])) fail(409, 'You’ve already asked. Someone is on the way.')
-      await insert(q, 'desk', { event_id: t.id, attendee_id: t.aid, kind: b.topic == 'Feeling unwell' ? 'incident' : 'help', body: b.topic + (b.body ? ': ' + b.body : ''), place: b.place })
+      await insert(q, 'desk', { event_id: t.id, attendee_id: t.aid, kind: k.urgent ? 'incident' : 'help', body: b.topic + (b.body ? ': ' + b.body : ''), place: b.place })
     })
     return c.json({ ok: true })
   })
@@ -80,7 +109,10 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human, 
     await db.tx(async q => {
       const t = await holder(q, c.req.param('k')); await q.one('select 1 from entries where id=$1 for update', [t.entry_id])
       if (!taking(t)) fail(409, t.live.submit_by && Date.now() >= +new Date(t.live.submit_by) ? 'Time’s up. Projects are locked now.' : 'Projects aren’t open yet.')
-      const p = await q.one('select * from projects where entry_id=$1', [t.entry_id])
+      const p = await q.one('select * from projects where entry_id=$1', [t.entry_id]), f: Row = t.live.fields ?? {}
+      if (p && t.live.submit_edit === false) fail(409, 'It’s handed in, and the crew said projects can’t change after that. Talk to them.')
+      // what the crew didn't ask for isn't kept, and what they need can't be left empty
+      for (const k of ASKED) { if (f[k] == 'off') (b as Row)[k] = k == 'tags' ? [] : ''; else if (f[k] == 'required' && !String(b[k] ?? '').trim()) fail(400, 'Fill in everything the crew asked for.') }
       // the crew said yes to what they saw, so changed words or links wait for another look
       const same = p && (['title', 'line', 'about', 'demo', 'repo', 'video', 'drive', 'looking', 'contact'] as const).every(k => p[k] == b[k]) && String(p.tags) == String(b.tags)
       if (p) await update(q, 'projects', p.id, { ...b, ...(same ? {} : { shown: false }), updated_at: new Date() }); else await insert(q, 'projects', { ...b, event_id: t.id, entry_id: t.entry_id })
@@ -179,8 +211,9 @@ export function crewDay(api: Hono<Env>, db: Db, o: Opts, door: Gate, boss: Gate)
     await q.all('update events set live=$2 where id=$1', [e.id, JSON.stringify(n)]); if (said) await log(q, c.var.u, `${said} at “${e.title}”`, 'event', e.id); return c.json(n)
   })
   api.get('/events/:id/live', async c => {
-    const e = await door(c), r = (await db.one(`select ${DAY},(select count(*)::int ${JOINED} where p.event_id=z.id and p.award_pos is not null) awards from events z where z.id=$1`, [e.id]))!
-    return c.json({ ...screen(e, r.day_), wifi: e.live.wifi ?? { name: '', pass: '' }, revealed: e.revealed, awards: r.awards })
+    const e = await door(c), r = (await db.one(`select ${DAY},(select count(*)::int ${JOINED} where p.event_id=z.id and p.award_pos is not null) awards,${list(`select p.id,p.title,n.team_name ${JOINED} where p.event_id=z.id order by p.id`)} teams from events z where z.id=$1`, [e.id]))!
+    // the crew sees everything: their own parts of the day, announcements still waiting or already taken off, and every project for the demo order
+    return c.json({ ...screen(e, r.day_), agenda: e.live.agenda ?? [], notices: byTime(e.live.notices ?? []), wifi: { name: '', pass: '', who: 'here', screen: false, note: '', ...e.live.wifi }, revealed: e.revealed, awards: r.awards, teams: r.teams, demo_order: e.live.demo?.order ?? [] })
   })
   api.patch('/events/:id/live', async c => {
     const e = await door(c), b = await body(c, Live)
@@ -189,20 +222,42 @@ export function crewDay(api: Hono<Env>, db: Db, o: Opts, door: Gate, boss: Gate)
   })
   // running late: everything that hasn't started moves, and so does the end of what's on now
   api.post('/events/:id/live/shift', async c => {
-    const e = await door(c), { mins } = await body(c, z.strictObject({ mins: z.number().int().min(-120).max(240).refine(n => n, 'Pick how long.') })), now = Date.now(), move = (v: string) => new Date(Math.max(+new Date(v) + mins * 6e4, 0)).toISOString()
-    return change(c, e, l => ({ agenda: (l.agenda ?? []).map((s: Row) => +new Date(s.starts_at) > now ? { ...s, starts_at: move(s.starts_at), ends_at: s.ends_at && move(s.ends_at) } : s.ends_at && +new Date(s.ends_at) > now && +new Date(s.ends_at) + mins * 6e4 > +new Date(s.starts_at) ? { ...s, ends_at: move(s.ends_at) } : s) }), `Moved the schedule by ${mins} minutes`)
+    const e = await door(c), { mins, stretch } = await body(c, z.strictObject({ mins: z.number().int().min(-240).max(720).refine(n => n, 'Pick how long.'), stretch: z.boolean().default(true) })), now = Date.now(), move = (v: string) => new Date(Math.max(+new Date(v) + mins * 6e4, 0)).toISOString()
+    // with stretch off, what's on now keeps its end and only what hasn't started moves
+    return change(c, e, l => ({ agenda: (l.agenda ?? []).map((s: Row) => +new Date(s.starts_at) > now ? { ...s, starts_at: move(s.starts_at), ends_at: s.ends_at && move(s.ends_at) } : stretch && s.ends_at && +new Date(s.ends_at) > now && +new Date(s.ends_at) + mins * 6e4 > +new Date(s.starts_at) ? { ...s, ends_at: move(s.ends_at) } : s) }), `Moved the schedule by ${mins} minutes`)
   })
-  api.post('/events/:id/live/notice', async c => { const e = await door(c), b = await body(c, z.strictObject({ text: R(280) })); return change(c, e, l => ({ notices: [{ id: code(8), text: b.text, at: new Date().toISOString() }, ...(l.notices ?? [])].slice(0, 20) }), 'Announced something') })
+  const said = (b: Row, at = new Date().toISOString()) => {
+    if (b.until && +new Date(b.until) <= +new Date(b.at || at)) fail(400, 'It has to come off after it goes up.')
+    return { text: b.text, at: b.at || at, until: b.until ?? null, pin: !!b.pin, screen: b.screen !== false, tickets: b.tickets !== false }
+  }
+  api.post('/events/:id/live/notice', async c => { const e = await door(c), b = await body(c, Notice); if (b.screen === false && b.tickets === false) fail(400, 'Put it on the big screen, the tickets, or both.'); return change(c, e, l => ({ notices: byTime([{ id: code(8), ...said(b) }, ...(l.notices ?? [])]).slice(0, 30) }), b.at && +new Date(b.at) > Date.now() ? 'Scheduled an announcement' : 'Announced something') })
+  api.patch('/events/:id/live/notice/:n', async c => {
+    const e = await door(c), b = await body(c, Notice.partial())
+    return change(c, e, l => { const o = (l.notices ?? []).find((x: Row) => x.id == c.req.param('n')) ?? fail(404, 'That announcement is gone.'), n = { ...o, ...said({ ...o, ...b }, o.at) }
+      if (!n.screen && !n.tickets) fail(400, 'Put it on the big screen, the tickets, or both.')
+      return { notices: byTime((l.notices ?? []).map((x: Row) => x.id == o.id ? n : x)) } })
+  })
   api.delete('/events/:id/live/notice/:n', async c => { const e = await door(c); return change(c, e, l => ({ notices: (l.notices ?? []).filter((x: Row) => x.id != c.req.param('n')) })) })
   api.post('/events/:id/live/demo', async c => {
-    const e = await door(c), b = await body(c, z.strictObject({ do: z.enum(['start', 'next', 'back', 'again', 'stop']), secs: z.number().int().min(30).max(3600).default(180) })), until = (s: number) => new Date(Date.now() + s * 1e3).toISOString()
+    const e = await door(c), b = await body(c, z.strictObject({ do: z.enum(['start', 'next', 'back', 'again', 'stop', 'pause', 'resume', 'more', 'go', 'set']), secs: Int(10, 3600).default(180), how: z.enum(['random', 'first', 'title', 'given']).default('random'),
+      order: z.array(z.number().int()).max(500).optional(), add: Int(-600, 600).optional(), to: Int(0, 500).optional(), hurry: Int(0, 600).optional(), next: z.boolean().optional() }))
+    const until = (ms: number) => new Date(Date.now() + ms).toISOString()
     if (b.do == 'stop') return change(c, e, l => ({ demo: null, scene: l.scene == 'demos' ? 'auto' : l.scene }))
     if (b.do == 'start') {
-      // a fair order: shuffled once, then kept
-      const ids = (await db.all(`select p.id ${JOINED} where p.event_id=$1 order by random()`, [e.id])).map(p => p.id as number); if (!ids.length) fail(409, 'No team has a project yet.')
-      return change(c, e, () => ({ demo: { order: ids, i: 0, secs: b.secs, until: until(b.secs) }, scene: 'demos' }), 'Started the demos')
+      // a fair order by default: shuffled once, then kept. Or first handed in first, by name, or the crew's own order.
+      const all = (await db.all(`select p.id ${JOINED} where p.event_id=$1 order by ${b.how == 'random' ? 'random()' : b.how == 'title' ? 'lower(p.title),p.id' : 'p.id'}`, [e.id])).map(p => p.id as number)
+      const ids = b.how == 'given' ? [...new Set(b.order ?? [])].filter(id => all.includes(id)) : all; if (!ids.length) fail(409, b.how == 'given' ? 'Pick at least one team.' : 'No team has a project yet.')
+      return change(c, e, () => ({ demo: { order: ids, i: 0, secs: b.secs, hurry: b.hurry ?? 30, next: b.next !== false, until: until(b.secs * 1e3) }, scene: 'demos' }), 'Started the demos')
     }
-    return change(c, e, l => { const d = l.demo ?? fail(409, 'The demos haven’t started.'), i = d.i + (b.do == 'next' ? 1 : b.do == 'back' ? -1 : 0); return i >= d.order.length ? { demo: null, scene: 'auto' } : { demo: { ...d, i: Math.max(0, i), until: until(d.secs) } } })
+    return change(c, e, l => {
+      const d = l.demo ?? fail(409, 'The demos haven’t started.'), left = d.paused ?? Math.max(0, +new Date(d.until) - Date.now())
+      if (b.do == 'pause') return { demo: { ...d, paused: left } }
+      if (b.do == 'resume') return { demo: { ...d, paused: null, until: until(left) } }
+      if (b.do == 'more') { const n = Math.max(0, left + (b.add ?? 60) * 1e3); return { demo: d.paused != null ? { ...d, paused: n } : { ...d, until: until(n) } } }
+      if (b.do == 'set') return { demo: { ...d, ...(b.hurry != null && { hurry: b.hurry }), ...(b.next != null && { next: b.next }) } }
+      const i = b.do == 'go' ? Math.min(b.to ?? 0, d.order.length - 1) : d.i + (b.do == 'next' ? 1 : b.do == 'back' ? -1 : 0)
+      return i >= d.order.length ? { demo: null, scene: 'auto' } : { demo: { ...d, i: Math.max(0, i), paused: null, until: until(d.secs * 1e3) } }
+    })
   })
   api.post('/events/:id/desk/:d/take', async c => { const e = await door(c); need(await db.one(`update desk set taken_by=$3 where id=$1 and event_id=$2 and status='open' returning id`, [num(c, 'd'), e.id, c.var.u.id])); return c.json({ ok: true }) })
   api.post('/events/:id/reveal', async c => { const e = await boss(c), { n } = await body(c, z.strictObject({ n: z.number().int().min(0).max(50) })); await db.all('update events set revealed=$2 where id=$1', [e.id, n]); return c.json({ ok: true }) })

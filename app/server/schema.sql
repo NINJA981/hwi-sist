@@ -115,7 +115,7 @@ create table if not exists content(
   brief text not null default '', drive text not null default '', approved_by int references users(id) on delete set null, posted_at timestamptz, created_by int references users(id) on delete set null, created_at timestamptz not null default now());
 create index if not exists content_event on content(event_id);
 
--- the day itself. live: what the crew controls from the Live tab {agenda,notices,scene,timer,demo,wifi,help,submits,submit_by}
+-- the day itself. live: what the crew controls from the Live tab {agenda,notices,notice,scene,rotate,look,slides,timer,demo,wifi,help,help_topics,help_intro,help_place,submits,submit_by,submit_from,submit_edit,submit_note,fields}. Missing keys mean the defaults in day.ts.
 -- judging: {criteria:[{name,weight}],open}. revealed: how many winners the public can see, counted from the last place up.
 alter table events add column if not exists live jsonb not null default '{}', add column if not exists judging jsonb not null default '{}', add column if not exists revealed int not null default 0;
 -- help asked for from someone's own ticket, and who went to them

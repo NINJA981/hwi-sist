@@ -115,7 +115,7 @@ export function Fold({ title, note, open, set, dim, children }: { title: string;
 export const Copy = ({ text, children }: { text: string; children: ReactNode }) => <button type="button" className="btn line" onClick={() => navigator.clipboard.writeText(text).then(() => toast('Copied.'), () => toast('Couldn’t copy. Select the text instead.', true))}>{children}</button>
 
 // ---------- forms
-export type Field = { k: string; label: string; type?: 'text' | 'tel' | 'long' | 'email' | 'url' | 'password' | 'date' | 'datetime' | 'num' | 'select' | 'check'; opts?: [any, string][]; hint?: string; req?: boolean; half?: boolean; auto?: string; min?: number }
+export type Field = { k: string; label: string; type?: 'text' | 'tel' | 'long' | 'email' | 'url' | 'password' | 'date' | 'datetime' | 'num' | 'select' | 'check' | 'color'; opts?: [any, string][]; hint?: string; req?: boolean; half?: boolean; auto?: string; min?: number; max?: number }
 export const local = (v?: string | null) => { if (!v) return ''; const d = new Date(v); return new Date(+d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16) }
 const show = (f: Field, v: any) => f.type == 'datetime' ? local(v) : f.type == 'check' ? !!v : v ?? ''
 const read = (f: Field, v: any) => f.type == 'datetime' ? v ? new Date(v).toISOString() : null : f.type == 'date' ? v || null : f.type == 'num' ? v === '' ? null : Number(v) : f.type == 'select' ? v === '' ? null : typeof f.opts?.find(o => o[0] != null)?.[0] == 'number' ? Number(v) : v : v
@@ -124,7 +124,7 @@ export function Input({ f, v, set }: { f: Field; v: any; set: (v: any) => void }
   if (f.type == 'check') return <label className="check"><input type="checkbox" checked={!!v} onChange={e => set(e.target.checked)} /><span>{f.label}{f.hint && <small>{f.hint}</small>}</span></label>
   return <div className={'field' + (f.half ? ' half' : '')}><label htmlFor={id}>{f.label}{!f.req && f.type != 'select' && <small> optional</small>}</label>
     {f.type == 'long' ? <textarea {...p} rows={4} /> : f.type == 'select' ? <select {...p}>{!f.opts!.some(o => o[0] == null) && !v && <option value="" disabled>Choose…</option>}{f.opts!.map(o => <option key={String(o[0])} value={o[0] ?? ''}>{o[1]}</option>)}</select>
-      : <input {...p} type={f.type == 'datetime' ? 'datetime-local' : f.type == 'num' ? 'number' : f.type ?? 'text'} min={f.min} autoComplete={f.auto ?? 'off'} minLength={f.type == 'password' && f.auto == 'new-password' ? 10 : undefined} />}
+      : <input {...p} type={f.type == 'datetime' ? 'datetime-local' : f.type == 'num' ? 'number' : f.type ?? 'text'} min={f.min} max={f.max} autoComplete={f.auto ?? 'off'} minLength={f.type == 'password' && f.auto == 'new-password' ? 10 : undefined} />}
     {f.hint && <small id={id + 'h'} className="hint">{f.hint}</small>}</div>
 }
 export function Form({ fields, init = {}, save, go: label = 'Save', before, children }: { fields: Field[]; init?: Row; save: (v: any) => any; go?: string; before?: ReactNode; children?: ReactNode }) {

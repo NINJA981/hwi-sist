@@ -84,6 +84,42 @@ test('live: the screen shows the day, and only the crew can change it', async ()
   await ok('vol', 'DELETE', `${b}/notice/${s.d.notices[0].id}`); assert.equal((await ok(null, 'GET', '/public/live/' + e.slug)).notices.length, 0)
   await no(409, 'vol', 'POST', b + '/demo', { do: 'start' }); await no(409, 'vol', 'POST', b + '/demo', { do: 'next' })
 })
+test('live settings: the crew shapes the screen and tickets, and what isn’t meant to be seen stays out', async () => {
+  const { e, t } = await liveEvent([['abe', 'bea'], ['cy']]), b = `/events/${e.id}/live`, pub = () => ok(null, 'GET', '/public/live/' + e.slug), tick = () => ok(null, 'GET', `/public/ticket/${t[0]}/day`)
+  let s = await pub(); assert.deepEqual([s.rotate.secs, s.look.theme, s.notice.takeover, s.help_topics.length], [12, 'dark', 45, 5], 'nothing set means the old behaviour')
+  await no(400, 'pres', 'PATCH', b, { rotate: { scenes: ['clock'], secs: 2, clock: true } }); await no(400, 'pres', 'PATCH', b, { look: { accent: 'red' } }); await no(400, 'pres', 'PATCH', b, { help_topics: [] })
+  await ok('pres', 'PATCH', b, { rotate: { scenes: ['slides', 'join'], secs: 30, clock: false }, look: { theme: 'light', accent: '#123456', size: 120 }, slides: [{ title: 'Be kind', body: '' }],
+    agenda: [{ title: 'Crew briefing', place: '', starts_at: soon(1), ends_at: null, crew: true }, { title: 'Lunch', place: '', starts_at: soon(2), ends_at: null }], wifi: { name: 'HWI', pass: 'pw-123', who: 'all', screen: false, note: 'Floor 2' } })
+  s = await pub(); assert.deepEqual([s.rotate.secs, s.look.theme, s.look.size, s.look.clock, s.slides[0].title], [30, 'light', 120, true, 'Be kind'])
+  assert.deepEqual(s.agenda.map((x: Row) => x.title), ['Lunch'], 'crew-only parts stay off the screen'); assert.equal((await ok('pres', 'GET', b)).agenda.length, 2)
+  assert.equal(s.shown_wifi, null); assert.ok(!JSON.stringify(s).includes('pw-123'))
+  await ok('pres', 'PATCH', b, { wifi: { name: 'HWI', pass: 'pw-123', who: 'all', screen: true, note: '' } }); assert.equal((await pub()).shown_wifi.pass, 'pw-123', 'on the screen only once the crew asks')
+  await db.all('update attendees set checked_in_at=null where code=$1', [t[1]]); const away = () => ok(null, 'GET', `/public/ticket/${t[1]}/day`)
+  assert.equal((await away()).wifi.name, 'HWI', 'everyone with a ticket, when the crew says so'); await ok('pres', 'PATCH', b, { wifi: { name: 'HWI', pass: 'pw-123', who: 'here', screen: true, note: '' } }); assert.equal((await away()).wifi, null)
+  // announcements: scheduled ones wait, taken-off ones go, and a pin is kept
+  await ok('pres', 'POST', b + '/notice', { text: 'Later', at: soon(1) }); await ok('pres', 'POST', b + '/notice', { text: 'Now', pin: true, tickets: false }); await ok('pres', 'POST', b + '/notice', { text: 'Gone', at: soon(-2), until: soon(-1) })
+  await no(400, 'pres', 'POST', b + '/notice', { text: 'Nowhere', screen: false, tickets: false }); await no(400, 'pres', 'POST', b + '/notice', { text: 'Backwards', at: soon(2), until: soon(1) })
+  s = await pub(); assert.deepEqual(s.notices.map((n: Row) => [n.text, n.pin, n.tickets]), [['Now', true, false]]); assert.equal((await ok('pres', 'GET', b)).notices.length, 3, 'the crew sees every one')
+  const later = (await ok('pres', 'GET', b)).notices.find((n: Row) => n.text == 'Later'); await ok('pres', 'PATCH', `${b}/notice/${later.id}`, { at: soon(-.01) }); assert.equal((await pub()).notices.length, 2, 'moved up, it shows')
+  // running late, keeping what's on now
+  await ok('pres', 'PATCH', b, { agenda: [{ title: 'Build', place: '', starts_at: soon(-1), ends_at: soon(1) }, { title: 'Demos', place: '', starts_at: soon(2), ends_at: null }] }); await ok('pres', 'POST', b + '/shift', { mins: 20, stretch: false })
+  assert.deepEqual((await pub()).agenda.map((x: Row) => Math.round((+new Date(x.ends_at ?? x.starts_at) - Date.now()) / 6e4)), [60, 140])
+  // help: the crew's own kinds, one of them urgent, and no need to say where
+  await ok('pres', 'PATCH', b, { help_topics: [{ name: 'Lost', urgent: false }, { name: 'Hurt', urgent: true }], help_place: false })
+  await no(400, null, 'POST', `/public/ticket/${t[0]}/help`, { topic: 'Tech help', body: '', place: '' }); await ok(null, 'POST', `/public/ticket/${t[0]}/help`, { topic: 'Hurt', body: '', place: '' })
+  assert.equal((await db.one('select kind from desk where event_id=$1', [e.id]))!.kind, 'incident')
+  // projects: what's asked, what must be answered, and a first version that's final
+  await ok('pres', 'PATCH', b, { submits: true, submit_from: soon(1) }); assert.match(await no(409, null, 'PUT', `/public/ticket/${t[0]}/project`, P), /aren’t open/)
+  await ok('pres', 'PATCH', b, { submit_from: null, submit_edit: false, fields: { repo: 'required', contact: 'off' } }); assert.match(await no(400, null, 'PUT', `/public/ticket/${t[0]}/project`, P), /Fill in/)
+  await ok(null, 'PUT', `/public/ticket/${t[0]}/project`, { ...P, repo: 'https://github.com/x/y', contact: 'me@example.com' }); assert.equal((await tick()).project.contact, '', 'what wasn’t asked isn’t kept')
+  assert.match(await no(409, null, 'PUT', `/public/ticket/${t[0]}/project`, { ...P, repo: 'https://github.com/x/z' }), /can’t change/)
+  await ok(null, 'PUT', `/public/ticket/${t[1]}/project`, { ...P, title: 'Bell', repo: 'https://github.com/x/b' })
+  // demos in the crew's own order, with pausing, more time and jumping
+  const ids = (await ok('pres', 'GET', b)).teams.map((x: Row) => x.id); await no(409, 'pres', 'POST', b + '/demo', { do: 'start', how: 'given', order: [999] })
+  await ok('pres', 'POST', b + '/demo', { do: 'start', how: 'given', order: [ids[1], ids[0]], secs: 60, hurry: 10, next: false }); s = await pub(); assert.deepEqual([s.demo.up[0].title, s.demo.hurry, s.demo.next, s.demo.of], ['Bell', 10, false, 2])
+  await ok('pres', 'POST', b + '/demo', { do: 'pause' }); await ok('pres', 'POST', b + '/demo', { do: 'more', add: 60 }); s = await pub(); assert.ok(s.demo.paused > 115e3 && s.demo.paused <= 120e3, String(s.demo.paused))
+  await ok('pres', 'POST', b + '/demo', { do: 'go', to: 1 }); s = await pub(); assert.deepEqual([s.demo.up[0].title, s.demo.paused, s.demo.at], ['Lamp', null, 2])
+})
 test('help: one open request a person, and they see who’s coming', async () => {
   const { e, t } = await liveEvent([['cara']]), h = `/public/ticket/${t[0]}/help`, ask = { topic: 'Tech help', body: 'Laptop won’t start', place: 'Table 4' }
   await ok(null, 'POST', h, ask); assert.match(await no(409, null, 'POST', h, ask), /already asked/)
