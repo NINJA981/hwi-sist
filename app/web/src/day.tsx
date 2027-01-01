@@ -25,7 +25,7 @@ export function Screen({ slug }: { slug: string }) {
   if (!q.data) return <div className="screen"><T t="Live" /><div className="stage"><p className="huge">{q.error ?? ''}</p></div></div>
   const d = q.data, L = d.look, R = d.rotate, c = count(d, now), w = where(d.agenda, now), board = d.notices.filter((n: Row) => n.screen !== false)
   // a new announcement takes the screen for a while; after that, a pinned one is what stays up
-  const fresh = board.find((n: Row) => now - +new Date(n.at) < d.notice.takeover * 1e3), main = fresh ?? board.find((n: Row) => n.pin) ?? board[0], big = d.timer?.big !== false && d.timer && +new Date(d.timer.until) > now
+  const fresh = board.find((n: Row) => now - +new Date(n.at) < d.notice.takeover * 1e3), main = fresh ?? board.find((n: Row) => n.pin) ?? board[0], big = !!d.timer?.big && +new Date(d.timer.until) > now
   const has: Row = { clock: c, schedule: d.agenda.length, notices: board.length, demos: d.demo, projects: true, winners: d.winners.length, join: qr, sponsors: d.sponsors.length, slides: d.slides.length }
   const pool = (R.scenes as string[]).filter(s => has[s]).flatMap(s => s == 'slides' ? d.slides.map((_: Row, i: number) => 'slide' + i) : [s])
   const turn = R.clock ? ['clock', ...pool.flatMap(s => s == 'clock' ? [] : [s, 'clock'])] : pool.length ? pool : ['clock'], beat = Math.floor(now / (R.secs * 1e3))
