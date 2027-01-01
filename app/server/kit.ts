@@ -47,4 +47,4 @@ export const inTeam = (u: User, team: string | null | undefined) => u.all_teams 
 export const mustTeam = (u: User, team: string | null | undefined) => { if (!inTeam(u, team)) fail(403, 'That belongs to another team.') }
 export const runs = (u: User, e: Row) => can(u, 'events.manage') && inTeam(u, e.team) || e.lead_id === u.id
 export const log = (q: Q, u: User | null, action: string, kind: string, ref?: number) => q.all('insert into history(user_id,action,kind,ref) values($1,$2,$3,$4)', [u?.id ?? null, action, kind, ref ?? null])
-export const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string }) => (queue(), insert(q, 'outbox', m))
+export const mail = (q: Q, m: { name: string; email: string; subject: string; body: string; kind: string; send_at?: string | null }) => (queue(), insert(q, 'outbox', m))

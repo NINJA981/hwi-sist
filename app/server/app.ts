@@ -1,4 +1,5 @@
-import { BATCH, deliver } from './mail.ts'
+import { BATCH, deliver, queue } from './mail.ts'
+import { letter, MAIL_KINDS } from './letters.ts'
 import { contentRoutes, follow, plan } from './content.ts'
 import { crewDay, publicDay } from './day.ts'
 import { counterRoutes, TOTALS } from './counter.ts'
@@ -49,10 +50,31 @@ const CertDesign = z.strictObject({
 const designFor = (club: Row, ev: Row) => ({ ...club, ...ev, texts: { ...club?.texts, ...ev?.texts } })
 const Pass = z.string().regex(KEY, 'Refresh the page and try again.')
 /** note shows text and asks nothing. per 'person' asks it of each person in a team. Answers are kept under the label, so labels can't repeat. */
-const QTYPES = ['short', 'long', 'choice', 'many', 'yes', 'email', 'phone', 'number', 'date', 'url', 'note'] as const
-const Questions = z.array(z.strictObject({ label: R(200), type: z.enum(QTYPES), options: z.array(R(100)).max(30).optional(), required: z.boolean(), per: z.enum(['team', 'person']).optional(), hint: S(300).optional() }))
+const QTYPES = ['short', 'long', 'choice', 'many', 'yes', 'email', 'phone', 'number', 'date', 'url', 'file', 'note'] as const
+/** A pattern the crew wrote, like a register number. It has to match the whole answer. */
+const compiles = (p: string) => { try { new RegExp(p); return true } catch { return false } }
+const Question = z.strictObject({ label: R(200), type: z.enum(QTYPES), options: z.array(R(100)).max(30).optional(), required: z.boolean(), per: z.enum(['team', 'person']).optional(), hint: S(300).optional(),
+  // optional extras: words in the empty box, limits, a pattern, when it shows, an “Other” box, how many picks, seats per choice, and buttons instead of a list
+  placeholder: S(100).optional(), min: z.number().min(-1e9).max(1e9).nullable().optional(), max: z.number().min(-1e9).max(1e9).nullable().optional(),
+  pattern: S(200).refine(compiles, 'That pattern isn’t valid.').optional(), pattern_msg: S(120).optional(), show_if: z.strictObject({ q: R(200), is: S(100) }).nullable().optional(),
+  other: z.boolean().optional(), max_picks: z.number().int().min(1).max(30).nullable().optional(), limits: z.record(z.string(), z.number().int().min(0).max(20000)).optional(), style: z.enum(['list', 'buttons']).optional() })
+const Questions = z.array(Question)
   .max(40).refine(qs => new Set(qs.map(q => q.label.toLowerCase())).size == qs.length, 'Two questions have the same wording. Make each one different.')
   .refine(qs => qs.every(q => !['choice', 'many'].includes(q.type) || q.options?.length), 'A pick-from-a-list question needs at least one choice.')
+  .refine(qs => qs.every((q, i) => !q.show_if || qs.slice(0, i).some(x => x.label == q.show_if!.q && x.type != 'note')), 'A question can only depend on one that comes before it.')
+  .refine(qs => qs.every(q => q.min == null || q.max == null || q.min <= q.max), 'The smallest can’t be bigger than the biggest.')
+const Mailt = z.strictObject({ subject: S(150), body: S(3000) }).partial()
+const Words = ['full_button', 'open_heading', 'full_heading', 'closed', 'not_open', 'in_title', 'wait_title', 'review_title', 'save_note', 'privacy', 'code_label'] as const
+/** How registration works for an event, past seats and dates. Nothing set means how it always worked. */
+const Reg = z.strictObject({
+  waitlist: z.enum(['auto', 'manual', 'off']), waitlist_max: z.number().int().min(0).max(20000).nullable(), teams_max: z.number().int().min(1).max(20000).nullable(),
+  domains: z.array(z.string().trim().toLowerCase().regex(/^[a-z0-9-]+(\.[a-z0-9-]+)+$/, 'Write each domain like sist.ac.in.')).max(10), code: S(40),
+  phone: z.enum(['off', 'optional', 'required']), team_name: z.enum(['required', 'optional']), finder: z.boolean(), edit: z.boolean(),
+  cancel_hours: z.number().int().min(0).max(720).nullable(), remind_hours: z.number().int().min(1).max(168),
+  labels: z.strictObject({ name: S(40), email: S(40), phone: S(40), team: S(40), you: S(40), person: S(40) }).partial(),
+  words: z.strictObject(Object.fromEntries(Words.map(k => [k, S(300)])) as Record<typeof Words[number], ReturnType<typeof S>>).partial(),
+  emails: z.strictObject(Object.fromEntries(MAIL_KINDS.map(k => [k, Mailt])) as Record<typeof MAIL_KINDS[number], typeof Mailt>).partial(),
+}).partial()
 const Url = Link.refine(v => v, 'Add the link.')
 const Item = z.strictObject({ title: S(200), text: S(2000), time: S(60), day: z.number().int().min(0).max(30).nullable(), image: Link, link: Link }).partial()
 const BLOCKS = ['text', 'schedule', 'people', 'faq', 'prizes', 'sponsors', 'gallery', 'links', 'contact'] as const
@@ -67,20 +89,52 @@ const SHAPE: Record<string, [RegExp, string]> = {
   date: [/^\d{4}-\d{2}-\d{2}$/, 'needs a date'], url: [/^https?:\/\/\S+\.\S+$/, 'needs a full link, starting with https://'],
 }
 /** Checks answers against the questions. who: 'team' for the questions asked once, 'person' for those asked of everyone. A many-choice answer is one choice per line. */
-const answersFor = (qs: any[], given: Record<string, string> = {}, who: 'team' | 'person' = 'team', name = '') => {
+/** Whether a question shows, given what's been answered so far. A question shows when the one it depends on has that answer among its picks, or any answer if none is named. */
+export const shows = (q: any, seen: Record<string, string>) => { if (!q.show_if) return true; const v = String(seen[q.show_if.q] ?? ''); return q.show_if.is ? v.split('\n').includes(q.show_if.is) : !!v.trim() }
+/** Checks answers against the questions. who: 'team' for the questions asked once, 'person' for those asked of everyone. A many-choice answer is one choice per line.
+ * seen: answers from the other part of the form, for questions that depend on them. A question that doesn't show isn't asked, and nothing is kept for it. */
+const answersFor = (qs: any[], given: Record<string, string> = {}, who: 'team' | 'person' = 'team', name = '', seen: Record<string, string> = {}) => {
   const out: Record<string, string> = {}, of = name ? ` (${name})` : ''
   for (const q of qs) {
-    if (q.type == 'note' || (q.per == 'person') != (who == 'person')) continue
+    if (q.type == 'note' || (q.per == 'person') != (who == 'person') || !shows(q, { ...seen, ...given, ...out })) continue
     let v = String(given[q.label] ?? '').trim()
-    if (q.type == 'many') { const pick = new Set(v.split('\n').map(x => x.trim()).filter(Boolean)); if ([...pick].some(x => !q.options?.includes(x))) fail(400, `Pick from the options for “${q.label}”${of}.`); v = q.options.filter((x: string) => pick.has(x)).join('\n') }
+    if (q.type == 'many') {
+      const pick = [...new Set(v.split('\n').map(x => x.trim()).filter(Boolean))], odd = pick.filter(x => !q.options?.includes(x))
+      if (odd.length > (q.other ? 1 : 0)) fail(400, `Pick from the options for “${q.label}”${of}.`)
+      if (odd.some(x => x.length > 200)) fail(400, `Keep “Other” for “${q.label}”${of} short.`)
+      if (q.max_picks && pick.length > q.max_picks) fail(400, `Pick at most ${q.max_picks} for “${q.label}”${of}.`)
+      v = [...q.options.filter((x: string) => pick.includes(x)), ...odd].join('\n')
+    }
     if (q.type == 'yes' && v && v != 'Yes') fail(400, `“${q.label}”${of} can only be ticked.`)
     if (q.required && !v) fail(400, `“${q.label}”${of} needs an answer.`)
-    if (v && q.type == 'choice' && !q.options?.includes(v)) fail(400, `Pick one of the options for “${q.label}”${of}.`)
-    if (v && SHAPE[q.type] && !SHAPE[q.type][0].test(v)) fail(400, `“${q.label}”${of} ${SHAPE[q.type][1]}.`)
+    if (v && q.type == 'choice' && !q.options?.includes(v) && !(q.other && v.length <= 200)) fail(400, `Pick one of the options for “${q.label}”${of}.`)
+    const shape = SHAPE[q.type == 'file' ? 'url' : q.type]
+    if (v && shape && !shape[0].test(v)) fail(400, `“${q.label}”${of} ${shape[1]}.`)
     if (v && q.type == 'date' && isNaN(+new Date(v))) fail(400, `“${q.label}”${of} needs a real date.`)
+    if (v && (q.min != null || q.max != null)) {
+      // numbers are checked by value, dates by day (as days since 1970), and words by how many letters
+      const n = q.type == 'number' ? Number(v) : q.type == 'date' ? +new Date(v) / 864e5 : [...v].length, unit = q.type == 'number' || q.type == 'date' ? '' : ' characters'
+      const show = (x: number) => q.type == 'date' ? new Date(x * 864e5).toISOString().slice(0, 10) : String(x)
+      if (q.min != null && n < q.min) fail(400, `“${q.label}”${of} needs at least ${show(q.min)}${unit}.`)
+      if (q.max != null && n > q.max) fail(400, `“${q.label}”${of} can be at most ${show(q.max)}${unit}.`)
+    }
+    if (v && q.pattern && !new RegExp(`^(?:${q.pattern})$`, 'i').test(v)) fail(400, q.pattern_msg ? `“${q.label}”${of}: ${q.pattern_msg}` : `“${q.label}”${of} isn’t in the right form.`)
     if (v) out[q.label] = v
   }
   return out
+}
+/** Choices that only have so many places, like a workshop with 30 seats. Counts what others already picked, leaving out this registration's own earlier answers. */
+async function places(q: Q, e: Row, team: Record<string, string>, people: Record<string, string>[], not?: { entry: number; attendee?: number }) {
+  for (const x of e.questions as Row[]) {
+    if (!x.limits || !Object.keys(x.limits).length) continue
+    const mine = (x.per == 'person' ? people : [team]).flatMap(a => String(a[x.label] ?? '').split('\n')).filter(Boolean)
+    if (!mine.some(v => v in x.limits)) continue
+    const l = x.per == 'person'
+      ? await q.all(`select a.answers->>$2 v from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and n.status<>'cancelled' and ${not?.attendee ? 'a.id<>$3' : 'n.id<>$3'}`, [e.id, x.label, not?.attendee ?? not?.entry ?? 0])
+      : await q.all(`select answers->>$2 v from entries where event_id=$1 and status<>'cancelled' and id<>$3`, [e.id, x.label, not?.entry ?? 0])
+    const used: Record<string, number> = {}; for (const r of l) for (const v of String(r.v ?? '').split('\n')) used[v] = (used[v] ?? 0) + 1
+    for (const v of new Set(mine)) if (v in x.limits && (used[v] ?? 0) + mine.filter(m => m == v).length > x.limits[v]) fail(409, `“${v}” is full. Pick something else for “${x.label}”.`)
+  }
 }
 
 // ---------- rules
@@ -111,14 +165,16 @@ const event = async (q: Q, id: number) => need(await q.one(EVENT + ' where e.id=
 // The waiting list moves in order: if the next team doesn't fit, nobody behind it jumps ahead.
 async function promote(q: Q, id: number, site: string) {
   const e = need(await q.one('select * from events where id=$1 for update', [id]))
-  if (!['approved', 'open', 'live'].includes(e.status)) return
-  let free = e.capacity - (await q.one(`select coalesce(sum(size),0)::int n from entries where event_id=$1 and status='confirmed'`, [id]))!.n
+  // when the crew picks people by hand, nobody moves up on their own
+  if (!['approved', 'open', 'live'].includes(e.status) || e.reg?.waitlist == 'manual') return
+  const u = (await q.one(`select coalesce(sum(size),0)::int n, count(*)::int t from entries where event_id=$1 and status='confirmed'`, [id]))!
+  let free = e.capacity - u.n, teams = u.t
   for (const w of await q.all(`select * from entries where event_id=$1 and status='waitlisted' order by id`, [id])) {
-    if (w.size > free) break
-    free -= w.size
+    if (w.size > free || (e.reg?.teams_max && teams >= e.reg.teams_max)) break
+    free -= w.size; teams++
     await q.all(`update entries set status='confirmed' where id=$1`, [w.id])
     for (const a of await q.all('select * from attendees where entry_id=$1 and active', [w.id]))
-      await mail(q, { name: a.name, email: a.email, kind: 'ticket', subject: `You’re in: ${e.title}`, body: `Hi ${a.name},\n\nA seat opened up for ${e.title} and it’s yours.\n\nYour ticket: ${site}/t/${a.code}` })
+      await mail(q, { name: a.name, email: a.email, kind: 'ticket', ...letter(e, 'promoted', { name: a.name, ticket: `${site}/t/${a.code}`, team: w.team_name }) })
   }
 }
 
@@ -265,19 +321,28 @@ export function createApp(db: Db, o: Opts) {
     await login(c, i.id); return c.json({ ok: true })
   })
   /** Hidden parts of an event page are drafts, so they never leave the server. */
-  const open = (e: Row) => ({ ...e, page: { ...e.page, ...(e.page?.blocks ? { blocks: e.page.blocks.filter((b: Row) => !b.hidden) } : {}) } })
-  const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,days,page,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
+  const open = (e: Row) => { const { code, emails, ...reg } = e.reg ?? {}; return { ...e, reg: { ...reg, code: !!code }, page: { ...e.page, ...(e.page?.blocks ? { blocks: e.page.blocks.filter((b: Row) => !b.hidden) } : {}) } } }
+  const PUB = `id,slug,title,summary,about,status,starts_at,ends_at,place,capacity,team_min,team_max,opens_at,closes_at,questions,days,page,reg,(select greatest(0,capacity-coalesce(sum(size),0))::int from entries n where n.event_id=events.id and status='confirmed') seats_left`
   /** What the homepage needs in one go: is a round open, and which event to show. */
   pub.get('/now', async c => {
     const s = (await db.one(`select ${kept('recruiting')} recruiting,${list(`select slug,title,summary,status,starts_at,place,team_min,team_max,opens_at,closes_at,seats_left from (select ${PUB} from events where status in('open','live')) e order by status='live' desc,starts_at limit 1`)} event`))!
     return c.json({ now: new Date(), recruiting: !!s.recruiting, event: dated(s.event, 'starts_at', 'opens_at', 'closes_at')[0] ?? null })
   })
   pub.get('/events', async c => c.json((await db.all(`select ${PUB} from events where status in('open','live') order by starts_at`)).map(open)))
-  pub.get('/events/:slug', async c => c.json({ ...open(need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event')), now: new Date() }))
+  pub.get('/events/:slug', async c => {
+    const e = need(await db.one(`select ${PUB} from events where slug=$1 and status in('approved','open','live','done','cancelled')`, [c.req.param('slug')]), 'That event'), full: Record<string, string[]> = {}
+    // choices with only so many places say when they're gone, so nobody picks one just to be told no
+    for (const x of (e.questions as Row[]).filter(x => x.limits && Object.keys(x.limits).length)) {
+      const l = x.per == 'person' ? await db.all(`select a.answers->>$2 v from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and n.status<>'cancelled'`, [e.id, x.label]) : await db.all(`select answers->>$2 v from entries where event_id=$1 and status<>'cancelled'`, [e.id, x.label])
+      const used: Record<string, number> = {}; for (const r of l) for (const v of String(r.v ?? '').split('\n')) used[v] = (used[v] ?? 0) + 1
+      full[x.label] = Object.entries(x.limits as Record<string, number>).filter(([k, n]) => (used[k] ?? 0) >= n).map(([k]) => k)
+    }
+    return c.json({ ...open(e), full, now: new Date() })
+  })
   pub.post('/events/:slug/register', async c => {
     // A whole campus can share one address, so this limit is high on purpose.
     await slow(c, 'reg', 600); await human(c)
-    const b = await body(c, z.strictObject({ team_name: S(80).refine(v => !linky(v), 'Leave links out of the team name.'), people: z.array(z.strictObject({ name: Name(), email: Email, answers: z.record(z.string(), S(2000)).optional() })).min(1).max(20), answers: z.record(z.string(), S(2000)), idem: z.uuid() }))
+    const b = await body(c, z.strictObject({ team_name: S(80).refine(v => !linky(v), 'Leave links out of the team name.'), people: z.array(z.strictObject({ name: Name(), email: Email, phone: S(30).optional(), answers: z.record(z.string(), S(2000)).optional() })).min(1).max(20), answers: z.record(z.string(), S(2000)), code: S(40).optional(), idem: z.uuid() }))
     const r = await db.tx(async q => {
       const e = need(await q.one(`select *, now() at_ from events where slug=$1 for update`, [c.req.param('slug')]), 'That event')
       let n = await q.one('select * from entries where event_id=$1 and idem=$2', [e.id, b.idem])
@@ -286,26 +351,61 @@ export function createApp(db: Db, o: Opts) {
         if (e.closes_at && e.at_ > e.closes_at) fail(409, 'Registration has closed.')
         const size = b.people.length, mails = b.people.map(p => p.email)
         if (size < e.team_min || size > e.team_max) fail(400, e.team_max == 1 ? 'Register one person at a time.' : `Teams are ${e.team_min} to ${e.team_max} people.`)
-        if (e.team_max > 1 && !b.team_name) fail(400, 'Give your team a name.')
+        const r: Row = e.reg ?? {}, L = r.labels ?? {}
+        if (r.code && (b.code ?? '').trim().toLowerCase() != r.code.trim().toLowerCase()) fail(400, b.code ? 'That invite code isn’t right.' : `Fill in the ${(r.words?.code_label || 'invite code').toLowerCase()}.`)
+        if (r.domains?.length) for (const m of mails) { const d = m.split('@')[1]; if (!r.domains.some((x: string) => d == x || d.endsWith('.' + x))) fail(400, `Only ${r.domains.map((x: string) => '@' + x).join(' or ')} email addresses can register.`) }
+        if (e.team_max > 1 && !b.team_name && r.team_name != 'optional') fail(400, `Give your ${(L.team || 'team name').toLowerCase().replace(/ name$/, '')} a name.`)
+        for (const p of b.people) { const ph = (p.phone ?? '').trim(); if (r.phone == 'required' && !ph) fail(400, `${L.phone || 'Phone number'} (${p.name}) needs an answer.`); if (ph && r.phone && r.phone != 'off' && !SHAPE.phone[0].test(ph)) fail(400, `${L.phone || 'Phone number'} (${p.name}) needs a phone number.`) }
         if (new Set(mails).size < size) fail(400, 'Everyone needs their own email.')
-        const answers = answersFor(e.questions, b.answers), each = b.people.map(p => answersFor(e.questions, p.answers, 'person', p.name))
+        // person questions can depend on the team's answers, and team questions on anyone's
+        const each = b.people.map(p => answersFor(e.questions, p.answers, 'person', p.name, b.answers)), all: Record<string, string> = {}
+        for (const a of each) for (const [k, v] of Object.entries(a)) all[k] = all[k] ? all[k] + '\n' + v : v
+        const answers = answersFor(e.questions, b.answers, 'team', '', all)
         for (const m of mails) if (await q.one('select 1 from attendees where event_id=$1 and lower(email)=$2 and active', [e.id, m])) fail(409, size > 1 ? 'Someone on this team is already registered for this event. Ask everyone to check their email for a ticket.' : 'You’re already registered for this event. Your ticket is in your email.')
-        const used = await q.one(`select coalesce(sum(size) filter(where status='confirmed'),0)::int c, count(*) filter(where status='waitlisted')::int w from entries where event_id=$1`, [e.id])
-        const status = !used!.w && used!.c + size <= e.capacity ? 'confirmed' : 'waitlisted'
+        await places(q, e, answers, each)
+        const used = (await q.one(`select coalesce(sum(size) filter(where status='confirmed'),0)::int c, count(*) filter(where status='confirmed')::int t, count(*) filter(where status='waitlisted')::int w, coalesce(sum(size) filter(where status='waitlisted'),0)::int wp from entries where event_id=$1`, [e.id]))!
+        const mode = r.waitlist ?? 'auto', fits = used.c + size <= e.capacity && (!r.teams_max || used.t < r.teams_max)
+        const status = mode != 'manual' && !used.w && fits ? 'confirmed' : 'waitlisted'
+        if (status == 'waitlisted' && mode == 'off') fail(409, r.words?.full_heading || 'It’s full. Registration has closed.')
+        if (status == 'waitlisted' && mode == 'auto' && r.waitlist_max != null && used.wp + size > r.waitlist_max) fail(409, 'It’s full, and so is the waiting list.')
         n = await insert(q, 'entries', { event_id: e.id, team_name: b.team_name, status, size, answers, idem: b.idem })
         for (const [i, p] of b.people.entries()) {
-          const k = code(); await insert(q, 'attendees', { entry_id: n.id, event_id: e.id, name: p.name, email: p.email, answers: each[i], code: k })
-          await mail(q, { name: p.name, email: p.email, kind: 'ticket', subject: `${status == 'confirmed' ? 'Your ticket' : 'You’re on the waiting list'}: ${e.title}`, body: `Hi ${p.name},\n\n${status == 'confirmed' ? `You’re in for ${e.title}. Bring this ticket.` : `${e.title} is full right now. You’re on the waiting list, in order.`}\n\n${o.site}/t/${k}` })
+          const k = code(); await insert(q, 'attendees', { entry_id: n.id, event_id: e.id, name: p.name, email: p.email, phone: r.phone && r.phone != 'off' ? (p.phone ?? '').trim() : '', answers: each[i], code: k })
+          await mail(q, { name: p.name, email: p.email, kind: 'ticket', ...letter(e, status == 'confirmed' ? 'ticket' : mode == 'manual' ? 'review' : 'waitlist', { name: p.name, ticket: `${o.site}/t/${k}`, team: b.team_name }) })
         }
       }
-      return { status: n.status, tickets: await q.all('select name,code from attendees where entry_id=$1 and active order by id', [n.id]) }
+      return { status: n.status, review: n.status == 'waitlisted' && e.reg?.waitlist == 'manual', tickets: await q.all('select name,code from attendees where entry_id=$1 and active order by id', [n.id]) }
     })
     return c.json(r)
   })
-  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.ends_at,e.place,e.days,e.status event_status,
+  const ticket = async (q: Q, k: string) => need(await q.one(`select a.id,a.name,a.code,a.checked_in_at,a.active,a.entry_id,a.phone,a.answers,n.answers team_answers,n.status,n.team_name,n.size,e.id event_id,e.title,e.slug,e.starts_at,e.ends_at,e.place,e.days,e.status event_status,e.reg,e.questions,e.closes_at,e.team_max,
     exists(select 1 from feedback f where f.attendee_id=a.id) reviewed, (select code from certificates x where x.attendee_id=a.id and not revoked and not(x.kind='winner' and exists(select 1 from projects p join events e on e.id=p.event_id where p.entry_id=a.entry_id and p.award_pos is not null and (select count(*) from projects w where w.event_id=p.event_id and w.award_pos>=p.award_pos)>e.revealed)) order by x.kind='participant' desc limit 1) certificate
     from attendees a join entries n on n.id=a.entry_id join events e on e.id=a.event_id where a.code=$1`, [k.toUpperCase()]), 'That ticket')
-  pub.get('/ticket/:k', async c => { const { id, entry_id, event_id, ...t } = await opens(c, 'tk', () => ticket(db, c.req.param('k'))); return c.json(t) })
+  /** Until when someone can give their seat back: check-in, or a set number of hours before it starts. */
+  const cancelBy = (t: Row) => t.reg?.cancel_hours != null && t.starts_at ? new Date(+new Date(t.starts_at) - t.reg.cancel_hours * 36e5) : null
+  /** Whether someone can still change what they answered: the crew allows it, registration hasn't closed, and they haven't come in yet. */
+  const editable = (t: Row) => !!t.reg?.edit && t.active && !t.checked_in_at && ['approved', 'open'].includes(t.event_status) && (!t.closes_at || Date.now() < +new Date(t.closes_at))
+  pub.get('/ticket/:k', async c => {
+    const { id, entry_id, event_id, reg, questions, closes_at, answers, team_answers, phone, team_max, ...t } = await opens(c, 'tk', () => ticket(db, c.req.param('k'))), by = cancelBy({ ...t, reg })
+    return c.json({ ...t, cancel_by: by, can_cancel: !by || Date.now() < +by, can_edit: editable({ ...t, reg, closes_at }) })
+  })
+  // what someone answered, to change it from their ticket
+  pub.get('/ticket/:k/answers', async c => {
+    const t = await opens(c, 'tk', () => ticket(db, c.req.param('k'))), r = t.reg ?? {}
+    return c.json({ can: editable(t), questions: t.questions, solo: t.team_max == 1, phone: r.phone ?? 'off', labels: r.labels ?? {}, mine: t.answers, ours: t.team_answers, my_phone: t.phone })
+  })
+  pub.put('/ticket/:k/answers', async c => {
+    await slow(c, 'ans', 120); const b = await body(c, z.strictObject({ mine: z.record(z.string(), S(2000)), ours: z.record(z.string(), S(2000)), phone: S(30) }))
+    await db.tx(async q => {
+      const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for no key update', [t.event_id])
+      if (!editable(t)) fail(409, 'Answers can’t be changed any more. Talk to the crew.')
+      const r = t.reg ?? {}, ph = b.phone.trim(); if (r.phone == 'required' && !ph) fail(400, `${r.labels?.phone || 'Phone number'} needs an answer.`); if (ph && r.phone != 'off' && !SHAPE.phone[0].test(ph)) fail(400, `${r.labels?.phone || 'Phone number'} needs a phone number.`)
+      const mine = answersFor(t.questions, b.mine, 'person', '', b.ours), ours = answersFor(t.questions, b.ours, 'team', '', mine), e = { id: t.event_id, questions: t.questions }
+      await places(q, e, ours, [mine], { entry: t.entry_id, attendee: t.id })
+      await q.all('update attendees set answers=$2,phone=$3 where id=$1', [t.id, JSON.stringify(mine), r.phone && r.phone != 'off' ? ph : ''])
+      await q.all('update entries set answers=$2 where id=$1', [t.entry_id, JSON.stringify(ours)])
+    }); return c.json({ ok: true })
+  })
   // the event as a calendar file, one entry a day, with the ticket link inside
   pub.get('/ticket/:k/calendar.ics', async c => {
     const t = await opens(c, 'tk', () => ticket(db, c.req.param('k')))
@@ -316,6 +416,7 @@ export function createApp(db: Db, o: Opts) {
     await db.tx(async q => {
       const t = await ticket(q, c.req.param('k')); await q.one('select 1 from events where id=$1 for no key update', [t.event_id]) // one seat change at a time, without holding up the scanners
       if (t.checked_in_at || !['approved', 'open'].includes(t.event_status)) fail(409, 'It’s too late to give this seat back. Tell someone at the desk.')
+      const by = cancelBy(t); if (by && Date.now() >= +by) fail(409, 'Seats can’t be given back this close to the start. Tell the crew.')
       if (!(await q.one('update attendees set active=false where id=$1 and active and checked_in_at is null returning id', [t.id]))) return
       await q.all(`update entries set size=greatest(1,size-1), status=case when exists(select 1 from attendees where entry_id=$1 and active) then status else 'cancelled' end where id=$1`, [t.entry_id])
       await promote(q, t.event_id, o.site)
@@ -479,7 +580,7 @@ export function createApp(db: Db, o: Opts) {
   simple('sponsors', 'sponsors', 'the sponsor', z.strictObject({ name: R(), contact: S(), stage: z.enum(['idea', 'contacted', 'talking', 'agreed', 'received', 'declined']), amount: z.number().int().min(0).max(1e9), next_step: S(), note: S(5000), owner: Id }), 'sponsors.manage', 'x.id desc', 'sponsors.manage', false)
 
   // ---------- events
-  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page, remind: z.boolean(), checklist: z.boolean() }).partial()
+  const Ev = z.strictObject({ title: R(120), summary: S(240), about: S(10000), pitch: S(5000), team: Team, lead_id: Id, starts_at: When, ends_at: When, place: S(), capacity: z.number().int().min(0).max(20000), team_min: z.number().int().min(1).max(20), team_max: z.number().int().min(1).max(20), opens_at: When, closes_at: When, questions: Questions, learned: S(10000), days: z.array(Day).max(30), page: Page, reg: Reg, remind: z.boolean(), checklist: z.boolean() }).partial()
   /** With days listed, the event starts with the first and ends with the last. */
   const slugFor = (t: string) => (t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) || 'event') + '-' + code(4).toLowerCase()
   const span = (b: Row) => {
@@ -524,9 +625,9 @@ export function createApp(db: Db, o: Opts) {
   /** A new draft with the same page, form, seats and crew jobs, but no dates and nobody registered. */
   api.post('/events/:id/copy', async c => {
     const u = club(c); must(u, 'events.propose'); const e = await event(db, num(c)), team = inTeam(u, e.team) ? e.team : u.team
-    const { title, summary, about, pitch, place, capacity, team_min, team_max, questions, page } = e
+    const { title, summary, about, pitch, place, capacity, team_min, team_max, questions, page, reg } = e
     return c.json(await db.tx(async q => {
-      const n = await insert(q, 'events', { title: (title + ' (copy)').slice(0, 120), summary, about, pitch, place, capacity, team_min, team_max, questions, page, team, slug: slugFor(title), lead_id: u.id, created_by: u.id })
+      const n = await insert(q, 'events', { title: (title + ' (copy)').slice(0, 120), summary, about, pitch, place, capacity, team_min, team_max, questions, page, reg, team, slug: slugFor(title), lead_id: u.id, created_by: u.id })
       await q.all('insert into items(event_id,name,kind,each,stock,ask) select $2,name,kind,each,stock,ask from items where event_id=$1 order by id', [e.id, n.id])
       await log(q, u, `Copied “${e.title}” into a new draft`, 'event', n.id); return n
     }))
@@ -542,11 +643,13 @@ export function createApp(db: Db, o: Opts) {
   })
   /** Writes to the people registered. Ticket holders get their ticket link at the bottom. */
   api.post('/events/:id/message', async c => {
-    const e = await boss(c), b = await body(c, z.strictObject({ to: z.enum(['seated', 'waiting', 'came', 'missed']), subject: R(150), body: R(5000) }))
-    const who = { seated: `n.status='confirmed'`, waiting: `n.status='waitlisted'`, came: 'a.checked_in_at is not null', missed: `n.status='confirmed' and a.checked_in_at is null` }[b.to]
+    const e = await boss(c), b = await body(c, z.strictObject({ to: z.enum(['seated', 'waiting', 'came', 'missed', 'everyone']), subject: R(150), body: R(5000), q: S(200).optional(), is: S(200).optional(), entries: z.array(z.number().int()).max(2000).optional() }))
+    const who = { seated: `n.status='confirmed'`, waiting: `n.status='waitlisted'`, came: 'a.checked_in_at is not null', missed: `n.status='confirmed' and a.checked_in_at is null`, everyone: `n.status<>'cancelled'` }[b.to]
     const n = await db.tx(async q => {
-      const l = await q.all(`select a.name,a.email,a.code,n.status from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and ${who}`, [e.id])
-      for (const a of l) await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `${e.title}: ${b.subject}`, body: `Hi ${a.name},\n\n${b.body}${a.status == 'confirmed' ? `\n\nYour ticket: ${o.site}/t/${a.code}` : ''}` })
+      // narrowed down by an answer (theirs or their team's), or to registrations picked by hand
+      const l = (await q.all(`select a.name,a.email,a.code,n.status,n.id entry,n.team_name,a.answers->>$2 mine,n.answers->>$2 ours from attendees a join entries n on n.id=a.entry_id where a.event_id=$1 and a.active and ${who}`, [e.id, b.q ?? '']))
+        .filter(a => (!b.q || String(a.mine ?? a.ours ?? '').split('\n').includes(b.is ?? '') || (!b.is && !!(a.mine ?? a.ours))) && (!b.entries || b.entries.includes(a.entry)))
+      for (const a of l) { const fill = (t: string) => t.replace(/\{name\}/g, a.name).replace(/\{team\}/g, a.team_name).replace(/\{event\}/g, e.title); await mail(q, { name: a.name, email: a.email, kind: 'event', subject: `${e.title}: ${fill(b.subject)}`, body: `${/\{name\}/.test(b.body) ? '' : `Hi ${a.name},\n\n`}${fill(b.body)}${a.status == 'confirmed' ? `\n\nYour ticket: ${o.site}/t/${a.code}` : ''}` }) }
       await log(q, c.var.u, `Wrote to ${l.length} people registered for “${e.title}”`, 'event', e.id); return l.length
     }); return c.json({ sent: n })
   })
@@ -642,13 +745,26 @@ export function createApp(db: Db, o: Opts) {
     const e = await boss(c), b = await body(c, z.array(z.strictObject({ user_id: z.number().int().positive(), job: S(80) })).max(300))
     await db.tx(async q => { await q.all('delete from event_crew where event_id=$1', [e.id]); for (const m of new Map(b.map(x => [x.user_id, x])).values()) await insert(q, 'event_crew', { event_id: e.id, ...m }); await log(q, c.var.u, `Set the crew for “${e.title}”`, 'event', e.id) }); return c.json({ ok: true })
   })
-  const entries = (id: number) => db.all(`select n.id,n.team_name,n.status,n.size,n.answers,n.created_at,(select json_agg(json_build_object('id',a.id,'name',a.name,'email',a.email,'in',a.checked_in_at,'answers',a.answers) order by a.id) from attendees a where a.entry_id=n.id and a.active) people from entries n where event_id=$1 order by case status when 'confirmed' then 0 when 'waitlisted' then 1 else 2 end,n.id`, [id])
+  const entries = (id: number) => db.all(`select n.id,n.team_name,n.status,n.size,n.answers,n.created_at,(select json_agg(json_build_object('id',a.id,'name',a.name,'email',a.email,'phone',a.phone,'in',a.checked_in_at,'answers',a.answers) order by a.id) from attendees a where a.entry_id=n.id and a.active) people from entries n where event_id=$1 order by case status when 'confirmed' then 0 when 'waitlisted' then 1 else 2 end,n.id`, [id])
   api.get('/events/:id/entries', async c => c.json(await entries((await boss(c)).id)))
   api.post('/events/:id/entries/:entry/cancel', async c => {
     const e = await boss(c); await db.tx(async q => {
       await q.one('select 1 from events where id=$1 for no key update', [e.id])
       if (await q.one('select 1 from attendees where entry_id=$1 and checked_in_at is not null', [num(c, 'entry')])) fail(409, 'Someone here has already checked in.')
       need(await q.one(`update entries set status='cancelled' where id=$1 and event_id=$2 returning id`, [num(c, 'entry'), e.id])); await q.all('update attendees set active=false where entry_id=$1', [num(c, 'entry')]); await promote(q, e.id, o.site); await log(q, c.var.u, `Cancelled a registration for “${e.title}”`, 'event', e.id)
+    }); return c.json({ ok: true })
+  })
+  /** For events where the crew picks people: a seat for someone waiting, if there's room. Past the seats needs Give them a seat. */
+  api.post('/events/:id/entries/:entry/approve', async c => {
+    const e = await boss(c), id = num(c, 'entry')
+    await db.tx(async q => {
+      await q.one('select 1 from events where id=$1 for no key update', [e.id])
+      const n = need(await q.one('select * from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration'); if (n.status != 'waitlisted') fail(409, n.status == 'confirmed' ? 'They already have a seat.' : 'That registration was cancelled.')
+      const u = (await q.one(`select coalesce(sum(size),0)::int c, count(*)::int t from entries where event_id=$1 and status='confirmed'`, [e.id]))!
+      if (u.c + n.size > e.capacity || (e.reg?.teams_max && u.t >= e.reg.teams_max)) fail(409, 'There’s no room. Add seats first, or give them a seat anyway from More controls.')
+      await q.all(`update entries set status='confirmed' where id=$1`, [id])
+      for (const a of await q.all('select name,email,code from attendees where entry_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'ticket', ...letter(e, 'promoted', { name: a.name, ticket: `${o.site}/t/${a.code}`, team: n.team_name }) })
+      await log(q, c.var.u, `Said yes to a registration for “${e.title}”`, 'event', e.id)
     }); return c.json({ ok: true })
   })
   /** Gives a seat even when the event is full, or brings a cancelled registration back. */
@@ -659,11 +775,11 @@ export function createApp(db: Db, o: Opts) {
       const n = need(await q.one('select * from entries where id=$1 and event_id=$2', [id, e.id]), 'That registration'); if (n.status == 'confirmed') fail(409, 'They already have a seat.')
       if (n.status == 'cancelled') await q.all('update attendees set active=true where entry_id=$1', [id])
       await q.all(`update entries set status='confirmed',size=(select count(*) from attendees where entry_id=$1 and active) where id=$1`, [id])
-      for (const a of await q.all('select name,email,code from attendees where entry_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'ticket', subject: `You’re in: ${e.title}`, body: `Hi ${a.name},\n\nYou have a seat at ${e.title}.\n\nYour ticket: ${o.site}/t/${a.code}` })
+      for (const a of await q.all('select name,email,code from attendees where entry_id=$1 and active', [id])) await mail(q, { name: a.name, email: a.email, kind: 'ticket', ...letter(e, 'promoted', { name: a.name, ticket: `${o.site}/t/${a.code}`, team: n.team_name }) })
       await log(q, c.var.u, `Gave a seat at “${e.title}” by hand`, 'event', e.id)
     }); return c.json({ ok: true })
   })
-  api.patch('/events/:id/attendees/:a', async c => { const e = await boss(c), b = await body(c, z.strictObject({ name: R(100), email: Email })); need(await db.one('update attendees set name=$3,email=$4 where id=$1 and event_id=$2 returning id', [num(c, 'a'), e.id, b.name, b.email]), 'That person'); await log(db, c.var.u, `Corrected someone’s details for “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
+  api.patch('/events/:id/attendees/:a', async c => { const e = await boss(c), b = await body(c, z.strictObject({ name: R(100), email: Email, phone: S(30).optional() })); need(await db.one('update attendees set name=$3,email=$4,phone=coalesce($5,phone) where id=$1 and event_id=$2 returning id', [num(c, 'a'), e.id, b.name, b.email, b.phone ?? null]), 'That person'); await log(db, c.var.u, `Corrected someone’s details for “${e.title}”`, 'event', e.id); return c.json({ ok: true }) })
   api.delete('/events/:id/entries/:entry', async c => {
     must(c.var.u, 'delete'); const e = await boss(c), id = num(c, 'entry')
     await db.tx(async q => {
@@ -678,7 +794,11 @@ export function createApp(db: Db, o: Opts) {
     // a leading = + - @ would run as a formula when the file is opened in a spreadsheet
     const cell = (v: any) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return `"${s.replaceAll('"', '""')}"` }
     const many = (v: any) => String(v ?? '').replaceAll('\n', ', ')
-    const rows = [['Team', 'Status', 'Name', 'Email', 'Checked in', ...ps, ...qs], ...(await entries(e.id)).flatMap(n => (n.people ?? []).map((p: any) => [n.team_name, n.status, p.name, p.email, p.in ?? '', ...ps.map(q => many(p.answers?.[q])), ...qs.map(q => many(n.answers[q]))]))]
+    // ?who= seated, waiting, cancelled or all; ?cols= the columns to keep, by name, in the order given
+    const who = c.req.query('who') ?? 'all', pick = c.req.query('cols')?.split('|').filter(Boolean)
+    const head = ['Team', 'Status', 'Name', 'Email', 'Phone', 'Checked in', 'Registered', ...ps, ...qs]
+    const all = [head, ...(await entries(e.id)).filter(n => who == 'all' || n.status == ({ seated: 'confirmed', waiting: 'waitlisted', cancelled: 'cancelled' } as Row)[who]).flatMap(n => (n.people ?? []).map((p: any) => [n.team_name, n.status, p.name, p.email, p.phone ?? '', p.in ?? '', n.created_at, ...ps.map(q => many(p.answers?.[q])), ...qs.map(q => many(n.answers[q]))]))]
+    const keep = pick ? pick.map(k => head.indexOf(k)).filter(i => i >= 0) : head.map((_, i) => i), rows = all.map(r => keep.map(i => r[i]))
     await log(db, c.var.u, `Exported the list for “${e.title}”`, 'event', e.id)
     c.header('Content-Type', 'text/csv; charset=utf-8'); c.header('Content-Disposition', `attachment; filename="${e.slug}.csv"`)
     return c.body('\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n'))
@@ -919,8 +1039,26 @@ export function createApp(db: Db, o: Opts) {
   const secret = (m: Row) => m.kind != 'message' || /\/(app\/invite|my|find)\//.test(m.body)
   const letters = async (c: C, ids: number[]) => { must(c.var.u, 'outbox.send'); const l = await db.all('select * from outbox where id=any($1::int[])', [ids]); if (!can(c.var.u, 'people.manage') && l.some(secret)) fail(403, 'This one has someone’s private details. Ask someone who can invite crew to open it.'); return l }
   api.get('/outbox', async c => { must(c.var.u, 'outbox.send'); const all = can(c.var.u, 'people.manage'); return c.json((await db.all(`select * from outbox order by status='waiting' desc,id desc limit 500`)).map(m => !all && secret(m) ? { ...m, name: '', email: '', body: '', locked: true } : m)) })
-  const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000) })
+  // send_at: it waits until then. Empty means it goes with the next batch.
+  const Letter = z.strictObject({ name: S(100), email: Email, subject: R(), body: R(10000), send_at: When.optional() })
+  const Ids = z.strictObject({ ids: z.array(z.number().int()).min(1).max(500) })
   api.post('/outbox', async c => { must(c.var.u, 'outbox.send'); const m = await mail(db, { ...await body(c, Letter), kind: 'message' }); await log(db, c.var.u, `Wrote a message: “${m.subject}”`, 'outbox', m.id); return c.json({ id: m.id }) })
+  /** One message to many people, each with their own name filled in where {name} is. */
+  api.post('/outbox/many', async c => {
+    must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ people: z.array(z.strictObject({ name: S(100), email: Email })).min(1, 'Add at least one person.').max(500, 'Keep it to 500 people at a time.'), subject: R(), body: R(10000), send_at: When.optional() }))
+    const l = [...new Map(b.people.map(p => [p.email.toLowerCase(), p])).values()], fill = (t: string, n: string) => t.replace(/\{name\}/g, n || 'there')
+    await db.tx(async q => { for (const p of l) await mail(q, { name: p.name, email: p.email, kind: 'message', subject: fill(b.subject, p.name), body: fill(b.body, p.name), send_at: b.send_at ?? null }); await log(q, c.var.u, `Wrote “${b.subject}” to ${l.length} people`, 'outbox') })
+    return c.json({ added: l.length })
+  })
+  api.post('/outbox/delete', async c => { const b = await body(c, Ids); await letters(c, b.ids); const n = (await db.all('delete from outbox where id=any($1::int[]) returning id', [b.ids])).length; await log(db, c.var.u, `Deleted ${n} messages`, 'outbox'); return c.json({ deleted: n }) })
+  /** Tries again after the email service gave up on it. */
+  api.post('/outbox/retry', async c => { const b = await body(c, Ids); await letters(c, b.ids); await db.all(`update outbox set status='waiting',tries=0,claimed_at=null,sent_at=null where id=any($1::int[])`, [b.ids]); queue(); return c.json({ ok: true }) })
+  /** A fresh copy of messages already sent, to send them again. */
+  api.post('/outbox/copy', async c => { const b = await body(c, Ids), l = await letters(c, b.ids); for (const m of l) await mail(db, { name: m.name, email: m.email, kind: m.kind, subject: m.subject, body: m.body }); await log(db, c.var.u, `Sent ${l.length} messages again`, 'outbox'); return c.json({ added: l.length }) })
+  /** Words the club writes often, kept to start new messages from. */
+  const Template = z.strictObject({ name: R(80), subject: S(200), body: S(10000) })
+  api.get('/outbox/templates', async c => { must(c.var.u, 'outbox.send'); return c.json((await setting('templates')) ?? []) })
+  api.put('/outbox/templates', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.array(Template).max(50)); await db.all(`insert into settings(key,value) values('templates',$1) on conflict(key) do update set value=$1`, [JSON.stringify(b)]); await log(db, c.var.u, 'Changed the Outbox templates', 'outbox'); return c.json({ ok: true }) })
   api.patch('/outbox/:id', async c => { await letters(c, [num(c)]); const b = await body(c, Letter.partial()); need(await update(db, 'outbox', num(c), b), 'That message'); await log(db, c.var.u, 'Changed a message', 'outbox', num(c)); return c.json({ ok: true }) })
   api.delete('/outbox/:id', async c => { await letters(c, [num(c)]); const m = need(await db.one('delete from outbox where id=$1 returning subject', [num(c)]), 'That message'); await log(db, c.var.u, `Deleted the message “${m.subject}”`, 'outbox'); return c.json({ ok: true }) })
   api.post('/outbox/sent', async c => { must(c.var.u, 'outbox.send'); const b = await body(c, z.strictObject({ ids: z.array(z.number().int()).min(1).max(500), sent: z.boolean() })); await letters(c, b.ids); await db.all(`update outbox set status=$2,sent_at=case when $2='sent' then now() end where id=any($1::int[])`, [b.ids, b.sent ? 'sent' : 'waiting']); return c.json({ ok: true }) })

@@ -290,3 +290,16 @@ p+section{margin-top:30px}
 html:has(.screen.light){--sb:#fafaf7;--st:#09090b}
 .screen .pre{max-width:none}.screen.light{background:#fafaf7;color:#09090b;--y:#8a6500}.screen.light .btn{background:#09090b;color:#fff;border-color:#09090b}.screen.light .agenda li{border-color:#09090b26}.screen.light .agenda span,.screen.light .won small{color:#4a4a55}.screen.light .agenda .on{background:var(--y);color:#fff}.screen.light .agenda .on span,.screen.light .agenda .on h3{color:#fff}.screen.light .num.hurry{color:#c01f08}.screen.light .thanks li{border:1.5px solid #09090b26}
 .turns li{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap}.turns .check{flex:1;margin:0}.turns .link:disabled{opacity:.35;cursor:default}
+/* registration form extras: a typed-in "something else", choices as buttons, and a box only the browser sees */
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);opacity:0}.field .other,.many .other{width:100%;min-height:46px;padding:10px 13px;border:1.5px solid #8a8a95;border-radius:10px;margin-top:8px;font:inherit}.chips.pick button:disabled{opacity:.45;cursor:default}
+/* outbox: numbers at the top, a bar for what's chosen, a message to read */
+.facts.stats{display:flex;flex-wrap:wrap;gap:10px 28px;margin:4px 0 14px}.facts.stats dd{font-size:1.6rem;font-weight:700;margin:0}.facts.stats dd.late{color:var(--bad,#b3261e)}
+.bulk{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 12px;margin:8px 0;border-radius:12px;background:var(--soft,#f3f1ec);position:sticky;top:0;z-index:2}
+.rows li.on>div{background:var(--soft,#f3f1ec)}.rows li>div>input[type=checkbox]{width:20px;height:20px;flex:none}.link.plain{padding:0;text-align:left;color:inherit;text-decoration:none}.link.plain:hover b{text-decoration:underline}
+.pre.mail{white-space:pre-wrap;padding:14px;border:1px solid var(--line,#ddd);border-radius:12px;max-height:50vh;overflow:auto}.link.danger{color:var(--bad,#b3261e)}
+.field .check input[type=checkbox]{width:22px;height:22px;min-height:0;padding:0;margin:1px 0 0}.field.many .check{margin:6px 0}
+.chips.pick{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.chips.pick button{width:auto;min-height:44px;padding:8px 16px;border:1.5px solid #8a8a95;border-radius:999px;background:#fff;color:#111;font:inherit;cursor:pointer}.chips.pick button[aria-pressed=true]{background:#111;color:#fff;border-color:#111}
+.rows li>div:has(>input[type=checkbox]){grid-template-columns:auto auto minmax(0,1fr)}.rows li>div:has(>input[type=checkbox]):not(:has(>.ring)){grid-template-columns:auto minmax(0,1fr)}
+.link.plain.msg{display:flex;flex-direction:column;gap:2px;min-width:0}.link.plain.msg small{color:var(--g);font-size:14px;overflow-wrap:anywhere}.link.plain.msg small.late{color:var(--red)}
+.bar2>select{min-height:46px;padding:8px 12px;border:1.5px solid #8a8a95;border-radius:9px;background:#fff;font:inherit}
+.rows li:has(>button+.btn){display:flex;align-items:center;gap:8px}.rows li>button:has(+.btn){flex:1;min-width:0}.rows li>button+.btn{display:inline-flex;width:auto;min-height:40px;padding:8px 18px;background:var(--k);color:#fff;flex:none;margin-right:8px}.chips+.sub{margin-top:12px}

@@ -148,7 +148,7 @@ export function publicDay(pub: Hono<Env>, db: Db, o: Opts, { slow, calm, human, 
   })
 
   // ---------- finding a team
-  const matching = async (slug: string) => need(await db.one(`select id,title,slug from events where slug=$1 and status='open' and team_max>1`, [slug]), 'Team finding for that event')
+  const matching = async (slug: string) => need(await db.one(`select id,title,slug from events where slug=$1 and status='open' and team_max>1 and coalesce((reg->>'finder')::boolean,true)`, [slug]), 'Team finding for that event')
   pub.get('/events/:slug/seekers', async c => { const e = await matching(c.req.param('slug')); return c.json(await db.all('select id,kind,name,skills,needs,about from seekers where event_id=$1 and ok order by id desc limit 300', [e.id])) })
   pub.post('/events/:slug/seekers', async c => {
     await slow(c, 'seek', 60); await human(c); const e = await matching(c.req.param('slug'))

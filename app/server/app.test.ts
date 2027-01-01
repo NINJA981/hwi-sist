@@ -478,3 +478,74 @@ test('free plan mode is on until the club turns on quick refreshing', async () =
   assert.equal((await call('mem', 'GET', `/events/${e.id}/door`)).s, 403); assert.equal((await call('pres', 'PUT', `/events/${e.id}/crew`, [{ user_id: ids.mem, job: 'Door' }])).s, 200)
   const d = await call('mem', 'GET', `/events/${e.id}/door`); assert.equal(d.s, 200, 'on the crew now'); assert.equal((await call('mem', 'GET', '/events/999999/door')).s, 404)
 })
+
+const must200 = async (...a: Parameters<typeof call>) => { const r = await call(...a); assert.equal(r.s, 200, `${a[1]} ${a[2]}: ${JSON.stringify(r.d)}`); return r.d }
+const refused = async (s: number, ...a: Parameters<typeof call>) => { const r = await call(...a); assert.equal(r.s, s, `${a[1]} ${a[2]}: ${JSON.stringify(r.d)}`); return String(r.d.error) }
+const signup = (slug: string, people: object[], x: object = {}) => call(null, 'POST', `/public/events/${slug}/register`, { team_name: '', people, answers: {}, idem: randomUUID(), ...x })
+test('registration form: conditions, checks, an Other box, picks and places per choice', async () => {
+  const qs = [{ label: 'College', type: 'choice', options: ['SIST', 'Other college'], required: true, other: true },
+    { label: 'Which one', type: 'short', required: true, show_if: { q: 'College', is: 'Other college' }, min: 3, max: 40 },
+    { label: 'Register number', type: 'short', required: true, pattern: '[0-9]{8}', pattern_msg: 'eight digits' },
+    { label: 'Workshop', type: 'many', options: ['AI', 'Web'], required: true, max_picks: 1, limits: { AI: 1 } },
+    { label: 'Age', type: 'number', required: false, min: 16, max: 30 }, { label: 'CV', type: 'file', required: false }]
+  assert.match(await refused(400, 'pres', 'POST', '/events', { title: 'Bad', questions: [{ label: 'A', type: 'short', required: false, show_if: { q: 'B', is: '' } }, { label: 'B', type: 'short', required: false }] }), /comes before/)
+  assert.match(await refused(400, 'pres', 'POST', '/events', { title: 'Bad', questions: [{ label: 'A', type: 'short', required: false, pattern: '([' }] }), /pattern/)
+  const e = await openEvent(10, { questions: qs }), p = (name: string) => [{ name, email: name + '@example.com' }], A = { College: 'SIST', 'Register number': '12345678', Workshop: 'AI' }
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a1'), answers: { ...A, 'Register number': '12' }, idem: randomUUID() }), /eight digits/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a1'), answers: { ...A, College: 'Other college' }, idem: randomUUID() }), /Which one/, 'a question that shows has to be answered')
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a1'), answers: { ...A, Workshop: 'AI\nWeb' }, idem: randomUUID() }), /at most 1/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a1'), answers: { ...A, Age: '12' }, idem: randomUUID() }), /at least 16/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a1'), answers: { ...A, CV: 'my cv' }, idem: randomUUID() }), /full link/)
+  assert.equal((await signup(e.slug, p('a1'), { answers: { ...A, 'Which one': 'ignored', College: 'My own college' } })).s, 200, 'Other can be typed in')
+  const kept = (await db.one(`select answers from entries where event_id=$1`, [e.id]))!.answers; assert.equal(kept.College, 'My own college'); assert.equal(kept['Which one'], undefined, 'a hidden question keeps nothing')
+  assert.match(await refused(409, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: p('a2'), answers: A, idem: randomUUID() }), /“AI” is full/)
+  assert.equal((await signup(e.slug, p('a2'), { answers: { ...A, Workshop: 'Web' } })).s, 200)
+})
+test('registration rules: invite code, email domains, phone, team name, and the waiting list the crew picks', async () => {
+  const e = await openEvent(2, { team_min: 1, team_max: 3, reg: { code: 'Hack42', domains: ['sist.ac.in'], phone: 'required', team_name: 'optional', waitlist: 'off', labels: { phone: 'Mobile' } } }), pub = (await must200(null, 'GET', '/public/events/' + e.slug))
+  assert.equal(pub.reg.code, true, 'the public page only knows there is a code'); assert.ok(!JSON.stringify(pub).includes('Hack42'))
+  const me = (n: string, d = 'sist.ac.in', phone = '98765 43210') => ({ name: n, email: `${n}@${d}`, phone })
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [me('b1')], answers: {}, idem: randomUUID() }), /invite code/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [me('b1')], answers: {}, code: 'nope', idem: randomUUID() }), /isn’t right/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [me('b1', 'gmail.com')], answers: {}, code: 'hack42', idem: randomUUID() }), /@sist\.ac\.in/)
+  assert.match(await refused(400, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [me('b1', 'cse.sist.ac.in', '')], answers: {}, code: 'hack42', idem: randomUUID() }), /Mobile/)
+  assert.equal((await signup(e.slug, [me('b1', 'cse.sist.ac.in'), me('b2')], { code: 'HACK42' })).s, 200, 'no team name needed, subdomains count')
+  assert.match(await refused(409, null, 'POST', `/public/events/${e.slug}/register`, { team_name: '', people: [me('b3')], answers: {}, code: 'hack42', idem: randomUUID() }), /full/, 'with no waiting list, full means closed')
+  assert.equal((await db.one(`select phone from attendees where email='b1@cse.sist.ac.in'`))!.phone, '98765 43210')
+  // the crew picks: everyone waits, nobody moves up on their own, and a yes sends the seat email
+  const m = await openEvent(3, { reg: { waitlist: 'manual', emails: { review: { subject: 'Got it, {name}', body: 'We will look at it, {name}.' } } } })
+  const r = await signup(m.slug, [{ name: 'Cy', email: 'cy@example.com' }]); assert.equal(r.d.status, 'waitlisted'); assert.equal(r.d.review, true)
+  const sent = (await db.one(`select subject,body from outbox where email='cy@example.com' order by id desc limit 1`))!; assert.equal(sent.subject, 'Got it, Cy'); assert.match(sent.body, /We will look at it, Cy\.[\s\S]*\/t\//, 'the ticket link is added even if the crew left it out')
+  const entry = (await must200('pres', 'GET', `/events/${m.id}/entries`))[0]; await must200('pres', 'POST', `/events/${m.id}/entries/${entry.id}/approve`)
+  assert.equal((await must200('pres', 'GET', `/events/${m.id}/entries`))[0].status, 'confirmed'); assert.match((await db.one(`select subject from outbox where email='cy@example.com' order by id desc limit 1`))!.subject, /You’re in/)
+  // a cap on teams, and on the waiting list
+  const t = await openEvent(50, { team_min: 1, team_max: 2, reg: { teams_max: 1, waitlist_max: 2 } })
+  assert.equal((await signup(t.slug, [{ name: 'd1', email: 'd1@example.com' }], { team_name: 'One' })).d.status, 'confirmed')
+  assert.equal((await signup(t.slug, [{ name: 'd2', email: 'd2@example.com' }, { name: 'd3', email: 'd3@example.com' }], { team_name: 'Two' })).d.status, 'waitlisted', 'seats left, but no more teams')
+  assert.match(await refused(409, null, 'POST', `/public/events/${t.slug}/register`, { team_name: 'Three', people: [{ name: 'd4', email: 'd4@example.com' }], answers: {}, idem: randomUUID() }), /waiting list/)
+})
+test('after registering: changing answers, a cancel deadline, reminders when the crew says, and writing to people by their answer', async () => {
+  const e = await openEvent(10, { starts_at: soon(20), questions: [{ label: 'Food', type: 'choice', options: ['Veg', 'Non-veg'], required: true, per: 'person' }], remind: true, reg: { edit: true, cancel_hours: 24, remind_hours: 11 } })
+  const r = await signup(e.slug, [{ name: 'Eve', email: 'eve@example.com', answers: { Food: 'Veg' } }]), k = r.d.tickets[0].code
+  const t = await must200(null, 'GET', '/public/ticket/' + k); assert.equal(t.can_cancel, false, 'it starts in 20 hours and seats go back up to 24 hours before'); assert.equal(t.can_edit, true)
+  assert.match(await refused(409, null, 'POST', `/public/ticket/${k}/cancel`), /this close/)
+  await must200(null, 'PUT', `/public/ticket/${k}/answers`, { mine: { Food: 'Non-veg' }, ours: {}, phone: '' }); assert.equal((await must200(null, 'GET', `/public/ticket/${k}/answers`)).mine.Food, 'Non-veg')
+  await signup(e.slug, [{ name: 'Fin', email: 'fin@example.com', answers: { Food: 'Veg' } }])
+  const { remind } = await import('./mail.ts'), told = async () => (await db.one(`select count(*)::int n from outbox where subject=$1`, ['Coming up: ' + e.title]))!.n
+  await remind(db, 'https://x'); assert.equal(await told(), 0, 'set to 11 hours before, so not yet at 20')
+  await must200('pres', 'PATCH', '/events/' + e.id, { reg: { edit: true, cancel_hours: 24, remind_hours: 21 } }); await remind(db, 'https://x'); assert.equal(await told(), 2)
+  await must200('pres', 'POST', `/events/${e.id}/message`, { to: 'seated', q: 'Food', is: 'Veg', subject: 'Your meal', body: '{name}, veg lunch is at 1.' })
+  assert.deepEqual((await db.all(`select email,body from outbox where subject=$1`, [`${e.title}: Your meal`])).map(x => [x.email, x.body.split('\n')[0]]), [['fin@example.com', 'Fin, veg lunch is at 1.']])
+  const csv = await (await app.request(`/api/events/${e.id}/export.csv?who=seated&cols=Name|Food`, { headers: { 'x-hwi': '1', cookie: jar.pres } })).text(); assert.equal(csv.replace('\ufeff', '').split('\r\n')[0], '"Name","Food"')
+  assert.equal((await db.one(`update events set reg=reg||'{"finder":false}' where id=$1 returning id`, [e.id]))!.id, e.id)
+})
+test('outbox: scheduled, to many, templates, retry, copy and delete in bulk', async () => {
+  const many = await must200('pres', 'POST', '/outbox/many', { people: [{ name: 'Gia', email: 'gia@example.com' }, { name: '', email: 'hal@example.com' }, { name: 'Gia', email: 'GIA@example.com' }], subject: 'Hi {name}', body: 'Hello {name}', send_at: soon(5) })
+  assert.equal(many.added, 2, 'the same email once'); const l = await must200('pres', 'GET', '/outbox'), mine = l.filter((m: any) => ['gia@example.com', 'hal@example.com'].includes(m.email))
+  assert.deepEqual(mine.map((m: any) => m.subject).sort(), ['Hi Gia', 'Hi there']); assert.ok(mine.every((m: any) => m.send_at))
+  const ids = mine.map((m: any) => m.id); await must200('pres', 'POST', '/outbox/sent', { ids, sent: true }); await must200('pres', 'POST', '/outbox/copy', { ids })
+  assert.equal((await db.one(`select count(*)::int n from outbox where email in('gia@example.com','hal@example.com') and status='waiting'`))!.n, 2)
+  await db.all('update outbox set tries=5 where id=$1', [ids[0]]); await must200('pres', 'POST', '/outbox/retry', { ids: [ids[0]] }); assert.equal((await db.one('select tries,status from outbox where id=$1', [ids[0]]))!.status, 'waiting')
+  await must200('pres', 'PUT', '/outbox/templates', [{ name: 'Thanks', subject: 'Thank you', body: 'For coming.' }]); assert.equal((await must200('pres', 'GET', '/outbox/templates'))[0].name, 'Thanks')
+  assert.equal((await must200('pres', 'POST', '/outbox/delete', { ids })).deleted, 2)
+})

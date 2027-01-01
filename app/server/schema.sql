@@ -160,6 +160,11 @@ update roles set caps=caps||'["outbox.send"]'::jsonb where rank=3 and not caps @
 -- an event's tasks wait on the event until it's approved. checklist: whether the club checklist joins it then. approval: a task the approval itself depends on.
 alter table events add column if not exists checklist boolean not null default true;
 alter table tasks add column if not exists approval boolean not null default false;
+-- registration settings the crew can change: waiting list, who can sign up, wording, emails. Missing keys mean the defaults in letters.ts and app.ts.
+alter table events add column if not exists reg jsonb not null default '{}';
+alter table attendees add column if not exists phone text not null default '';
+-- the Outbox: a message can wait for a set time before it goes
+alter table outbox add column if not exists send_at timestamptz;
 -- once: events that already went ahead, or already have checklist tasks (some may have been removed on purpose), don't get the checklist again, and the two tasks approval has always needed are marked as such
 with once as (insert into settings values('approval_tasks','true') on conflict do nothing returning key),
  ev as (update events set checklist=false where (status not in('draft','proposed') or exists(select 1 from tasks t where t.event_id=events.id and t.before is not null)) and exists(select 1 from once)),
